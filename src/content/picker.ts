@@ -82,7 +82,7 @@ function setDraft(selector: string | null, enabled: boolean): number {
   const style = document.createElement("style");
   style.textContent = enabled
     ? `${selector} { display: none !important; }`
-    : `${selector} { outline: 2px solid #176a78 !important; outline-offset: 2px !important; }`;
+    : `${selector} { outline: 2px solid #418aff !important; outline-offset: 2px !important; }`;
   draftStyle = style;
   (document.head ?? document.documentElement).append(style);
   return document.querySelectorAll(selector).length;
@@ -97,10 +97,22 @@ function startPicker(): void {
   document.addEventListener("focusin", onFocus, true);
 }
 
-const singleton = globalThis as typeof globalThis & { __sbaPickerInstalled?: boolean };
+const singleton = globalThis as typeof globalThis & { __sbaPickerInstalled?: boolean; __sbaTarget?: WeakRef<Element> };
 if (!singleton.__sbaPickerInstalled) {
   singleton.__sbaPickerInstalled = true;
-  chrome.runtime.onMessage.addListener((message) => {
+  chrome.runtime.onMessage.addListener((message, _sender, respond) => {
+    if (message.type === "PICK_CONTEXT") {
+      const target = singleton.__sbaTarget?.deref();
+      delete singleton.__sbaTarget;
+      if (!message.frame && target?.isConnected && target !== document.body && target !== document.documentElement &&
+          validUserSelector(selectorFor(target))) {
+        select(target);
+        respond({ selected: true });
+      } else {
+        startPicker();
+        respond({ selected: false });
+      }
+    }
     if (message.type === "START_PICKER") startPicker();
     if (message.type === "STOP_PICKER") {
       stopPicker();
@@ -122,6 +134,6 @@ if (!singleton.__sbaPickerInstalled) {
     }
   });
   const overlayStyle = document.createElement("style");
-  overlayStyle.textContent = `[data-sba-picker-outline="1"]{outline:2px solid #e0472f!important;outline-offset:2px!important;cursor:crosshair!important}`;
+  overlayStyle.textContent = `[data-sba-picker-outline="1"]{outline:2px solid #418aff!important;outline-offset:2px!important;cursor:crosshair!important}`;
   (document.head ?? document.documentElement).append(overlayStyle);
 }

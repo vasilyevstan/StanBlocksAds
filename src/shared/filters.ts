@@ -20,14 +20,14 @@ const resourceTypes: Record<string, string> = {
   xmlhttprequest: "xmlhttprequest", subdocument: "sub_frame",
   media: "media", font: "font", websocket: "websocket", ping: "ping", other: "other", object: "object",
 };
-const domain = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+export const domain = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 
 function skip(result: Conversion, reason: string): void {
   result.skipped[reason] = (result.skipped[reason] ?? 0) + 1;
 }
 
 function validSelector(selector: string): boolean {
-  if (!selector || selector.length > 1000 || /[{};@]|\/\*|^\+js\(|^(\*|body|html|:root)$/i.test(selector)) return false;
+  if (!selector || selector.length > 1000 || /[{};@]|\/\*|^\+js\(|^(\*|body|html|:root)$|url\s*\(/i.test(selector)) return false;
   if (typeof document === "undefined") return !/url\s*\(|:has-text|:-abp-|:xpath/i.test(selector);
   try {
     document.createDocumentFragment().querySelector(selector);
@@ -63,8 +63,8 @@ export function convertFilters(text: string, startId = 1): Conversion {
       }
       result.cosmetic.push({
         selector,
-        include: hosts.filter((host) => !host.startsWith("~")),
-        exclude: hosts.filter((host) => host.startsWith("~")).map((host) => host.slice(1)),
+        include: hosts.filter((host) => !host.startsWith("~")).map((host) => host.toLowerCase()),
+        exclude: hosts.filter((host) => host.startsWith("~")).map((host) => host.slice(1).toLowerCase()),
         exception: Boolean(exception),
       });
       continue;
@@ -91,6 +91,9 @@ export function convertFilters(text: string, startId = 1): Conversion {
     const options = optionParts.join("$").split(",").map((value) => value.trim()).filter(Boolean);
     const allow = urlFilter.startsWith("@@");
     if (allow) urlFilter = urlFilter.slice(2);
+    if (allow && options.length === 1 && options[0] === "document") {
+      urlFilter = urlFilter.replace(/^(\|\|[a-z0-9.-]+)\/\*\^?$/i, "$1^");
+    }
     const resource: chrome.declarativeNetRequest.ResourceType[] = [];
     const excludedResource: chrome.declarativeNetRequest.ResourceType[] = [];
     let thirdParty: chrome.declarativeNetRequest.DomainType | undefined;
@@ -164,6 +167,11 @@ export function convertFilters(text: string, startId = 1): Conversion {
       result.lineErrors.push({ line: raw, reason: "unsafe_page_block" });
       continue;
     }
+    if (urlFilter.startsWith("||*")) {
+      skip(result, "unsupported_host_wildcard");
+      result.lineErrors.push({ line: raw, reason: "unsupported_host_wildcard" });
+      continue;
+    }
     if (!urlFilter || /[^\x20-\x7e]/.test(urlFilter)) {
       skip(result, "non_ascii_filter");
       result.lineErrors.push({ line: raw, reason: "non_ascii_filter" });
@@ -177,6 +185,29 @@ export function convertFilters(text: string, startId = 1): Conversion {
     });
   }
   return result;
+}
+
+export function safeNetworkRules(conversion: Conversion): NetworkRule[] {
+  const uncertain = conversion.lineErrors.filter(({ line }) => line.startsWith("@@") &&
+    !/[$,](generichide|elemhide|popup|csp|redirect-rule|badfilter)(?:,|$|=)/.test(line))
+    .map(({ line }) => line.slice(2).split("$")[0].toLowerCase());
+  return conversion.network.filter(({ action, condition }) => {
+    if (action.type !== "block" || !condition.urlFilter) return true;
+    const pattern = condition.urlFilter.toLowerCase().replace(/[|^*]/g, "");
+    const host = pattern.split("/")[0];
+    return !uncertain.some((exception) => exception.includes(pattern) ||
+      (host && exception.startsWith(`||${host}`)));
+  });
+}
+
+export function indexCosmetics(rules: CosmeticRule[]): Record<string, CosmeticRule[]> {
+  const index: Record<string, CosmeticRule[]> = Object.create(null);
+  for (const rule of rules) {
+    const token = /[,\\]/.test(rule.selector) ? null : rule.selector.match(/^(?:[\w-]+)?([.#][\w-]+)(?=$|[ .#:[>~+])/);
+    const keys = rule.include.length ? rule.include.map((h) => `@${h}`) : [!rule.exception && token?.[1] || "*"];
+    for (const key of keys) (index[key] ??= []).push(rule);
+  }
+  return index;
 }
 
 export function packNetworkRules(rules: NetworkRule[]): NetworkRule[] {

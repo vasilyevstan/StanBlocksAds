@@ -1,6 +1,8 @@
-import { getSettings, saveSettings } from "../shared/settings.js";
+import { domainMatches, getSettings, siteExcluded, type Settings } from "../shared/settings.js";
 import { youtubeHosts } from "../shared/youtube.js";
-import { convertFilters, cosmeticsForHost, type CosmeticRule } from "../shared/filters.js";
+import { convertFilters, cosmeticsForHost, indexCosmetics, type CosmeticRule, type NetworkRule } from "../shared/filters.js";
+import { core, pruneLists, readLists, updateSubscriptions } from "./subscriptions.js";
+import { numberRules } from "../shared/stats.js";
 
 const RULESET_IDS = chrome.runtime.getManifest().declarative_net_request?.rule_resources
   ?.map((resource) => resource.id) ?? [];
@@ -13,32 +15,71 @@ type Preview = {
 let applyQueue = Promise.resolve();
 let cosmeticIndex: Promise<Record<string, CosmeticRule[]>> | undefined;
 
-async function pageRules(host: string, tokens: string[], initial: boolean) {
+let extraIndex: Promise<Record<string, CosmeticRule[]>> | undefined;
+async function pageRules(url: URL, tokens: string[], initial: boolean) {
+  const host = url.hostname;
   const settings = await getSettings();
-  if (!settings.features.cosmetic || settings.pausedSites.some((s) => host === s || host.endsWith(`.${s}`))) {
+  if (!settings.features.cosmetic || siteExcluded(settings, url)) {
     return { selectors: [], cookies: [] };
   }
   cosmeticIndex ??= fetch(chrome.runtime.getURL("rules/cosmetics.json")).then((response) => {
     if (!response.ok) throw new Error(`Cosmetic index unavailable (${response.status})`);
     return response.json();
   });
-  const index = await cosmeticIndex;
+  extraIndex ??= readLists(settings).then((lists) => indexCosmetics(lists.flatMap((list) => list.cosmetic)));
+  const [index, extra] = await Promise.all([cosmeticIndex, extraIndex]);
+  const replaced = new Set(settings.subscriptions.map((s) => s.id));
+  const lookup = (key: string) => [
+    ...(index[key] ?? []).filter((r) => !r.list || !replaced.has(r.list)),
+    ...(extra[key] ?? []),
+  ];
   const labels = host.split(".");
   const scoped = ["*", ...labels.map((_, i) => `@${labels.slice(i).join(".")}`)]
-    .flatMap((key) => index[key] ?? []).filter((r) => initial || r.exception);
-  const rules = [...scoped, ...tokens.flatMap((key) => index[key] ?? [])]
+    .flatMap(lookup).filter((r) => initial || r.exception);
+  const rules = [...scoped, ...tokens.flatMap(lookup)]
     .filter((r) => !r.list || settings.lists[r.list]);
   const selectors = cosmeticsForHost(rules, host);
   const cookieSet = new Set(cosmeticsForHost(rules.filter((r) => r.list === "cookies"), host));
   const cookies = selectors.filter((s) => cookieSet.has(s));
   if (initial) selectors.push(...[...settings.customCosmetic, ...settings.importedCosmetic]
     .filter((r) => r.hostname === host).map((r) => r.selector));
+  if (initial && settings.lists.ads && domainMatches(host, "postimees.ee")) {
+    selectors.push(".dfp-ad.dfp-ad--super-sitehat");
+  }
+  if (initial && settings.controls.summaries && /^(www\.)?google\.(com|ee|de|fr|co\.uk)$/.test(host)) {
+    selectors.push('#search [data-attrid="ai_overview"]', "#search .hdzaWe");
+  }
+  if (initial && settings.controls.distractions) {
+    selectors.push(".newsletter-popup", ".floating-video-ad", ".survey-popup", ".push-notification-prompt");
+  }
   return { selectors, cookies };
 }
 
-async function applyLists(): Promise<void> {
-  const settings = await getSettings();
-  const enableRulesetIds = RULESET_IDS.filter((id) => settings.lists[id as keyof typeof settings.lists]);
+async function applyLists(settings: Settings): Promise<void> {
+  const lists = await readLists(settings);
+  const replaced = new Set(settings.subscriptions.map((s) => s.id));
+  const enableRulesetIds = RULESET_IDS.filter((id) => core(id) && settings.lists[id] && !replaced.has(id));
+  const custom = convertFilters(settings.customFilters, 100000);
+  if (custom.lineErrors.length) throw new Error("Check the custom filter syntax before saving.");
+  for (const rule of custom.network) {
+    rule.priority = rule.action.type === "allowAllRequests" ? 10000 : 100 + (rule.priority ?? 1);
+  }
+  const addRules: NetworkRule[] = numberRules([{ id: "custom", network: custom.network }, ...lists]);
+  if (settings.pausedSites.length || settings.onlySites.length) {
+    const scope = settings.onlySites.length ? { excludedRequestDomains: settings.onlySites } : { requestDomains: settings.pausedSites };
+    addRules.push({ id: 1, priority: 10000, action: { type: "allowAllRequests" },
+      condition: { ...scope, resourceTypes: ["main_frame"] } });
+    if (settings.onlySites.length && settings.pausedSites.length) {
+      addRules.push({ id: 2, priority: 10000, action: { type: "allowAllRequests" },
+        condition: { requestDomains: settings.pausedSites, resourceTypes: ["main_frame"] } });
+    }
+  }
+  if (addRules.length > 30000 || addRules.filter((r) => r.condition.regexFilter).length > 1000) {
+    throw new Error("Chrome capacity exceeded (30,000 dynamic rules or 1,000 regex rules). Remove a list first.");
+  }
+  await chrome.declarativeNetRequest.updateDynamicRules({
+    removeRuleIds: (await chrome.declarativeNetRequest.getDynamicRules()).map((r) => r.id), addRules,
+  });
   const enabledNow = await chrome.declarativeNetRequest.getEnabledRulesets();
   const enable = enableRulesetIds.filter((id) => !enabledNow.includes(id));
   const disable = enabledNow.filter((id) => !enableRulesetIds.includes(id));
@@ -48,35 +89,48 @@ async function applyLists(): Promise<void> {
     });
   }
   const enabled = await chrome.declarativeNetRequest.getEnabledRulesets();
-  await chrome.storage.local.set({ listHealth: {
-    enabled, unavailable: enableRulesetIds.filter((id) => !enabled.includes(id)),
-  } });
-  await chrome.declarativeNetRequest.updateDynamicRules({
-    removeRuleIds: (await chrome.declarativeNetRequest.getDynamicRules()).map((r) => r.id),
-    addRules: [
-      ...convertFilters(settings.customFilters, 100000).network,
-      ...settings.pausedSites.map((hostname, index): chrome.declarativeNetRequest.Rule => ({
-        id: index + 1,
-        priority: 10000,
-        action: { type: "allowAllRequests" },
-        condition: { requestDomains: [hostname], resourceTypes: ["main_frame"] },
-      })),
-    ],
-  });
-  await syncCosmetics();
-  await syncYouTube();
+  if (enableRulesetIds.some((id) => !enabled.includes(id))) throw new Error("Not enough static rule capacity.");
+  await syncCosmetics(settings);
+  await syncYouTube(settings);
+  await chrome.declarativeNetRequest.setExtensionActionOptions({ displayActionCountAsBadgeText: settings.controls.badge });
+  await chrome.action.setBadgeBackgroundColor({ color: "#2453cc" });
+  await chrome.contextMenus.removeAll();
+  if (settings.controls.contextMenu) {
+    await new Promise<void>((resolve, reject) => chrome.contextMenus.create({
+      id: "block-visible", title: "Block this ad", contexts: ["page", "selection", "image", "video", "link", "frame", "audio"],
+      documentUrlPatterns: ["http://*/*", "https://*/*"],
+    }, () => chrome.runtime.lastError ? reject(new Error(chrome.runtime.lastError.message)) : resolve()));
+  }
+  if (!settings.controls.automatic) await chrome.alarms.clear("refresh");
+  else if (!await chrome.alarms.get("refresh")) await chrome.alarms.create("refresh", { periodInMinutes: 1440 });
+  extraIndex = undefined;
+  if (settings.controls.debug) console.info("Applied filtering:", enabled.length, "static lists,", addRules.length, "dynamic rules");
 }
 
-function scheduleApplyLists(): Promise<void> {
-  const current = applyQueue.then(applyLists);
+type Change = (settings: Settings) => Promise<Settings>;
+function scheduleApplyLists(change?: Change, prune = false): Promise<void> {
+  const current = applyQueue.then(async () => {
+    const previous = await getSettings();
+    const next = change ? await change(previous) : previous;
+    if (next.revision !== previous.revision) throw new Error("Settings changed in another window. Reload before saving.");
+    if (change) next.revision++;
+    try {
+      await applyLists(next);
+      await chrome.storage.local.set({ settings: next });
+    } catch (error) {
+      if (change) await applyLists(previous);
+      throw error;
+    }
+  }).finally(async () => {
+    if (prune) await pruneLists((await getSettings()).subscriptions);
+  });
   applyQueue = current.catch(() => undefined);
   return current;
 }
 
-async function syncYouTube(): Promise<void> {
+async function syncYouTube(settings: Settings): Promise<void> {
   const existing = await chrome.scripting.getRegisteredContentScripts({ ids: ["youtube-filter"] });
   if (existing.length) await chrome.scripting.unregisterContentScripts({ ids: ["youtube-filter"] });
-  const settings = await getSettings();
   const hosts = youtubeHosts.map((host) => `https://${host}/*`);
   if (!settings.features.youtube || !await chrome.permissions.contains({ origins: hosts })) return;
   await chrome.scripting.registerContentScripts([{
@@ -88,8 +142,7 @@ async function syncYouTube(): Promise<void> {
   }]);
 }
 
-async function syncCosmetics(): Promise<void> {
-  const settings = await getSettings();
+async function syncCosmetics(settings: Settings): Promise<void> {
   const existing = await chrome.scripting.getRegisteredContentScripts({ ids: ["saved-cosmetics"] });
   const allSitesGranted = await chrome.permissions.contains({
     origins: ["http://*/*", "https://*/*"],
@@ -105,7 +158,7 @@ async function syncCosmetics(): Promise<void> {
   const matches = allSitesGranted
     ? ["http://*/*", "https://*/*"]
     : granted.flatMap((host) => [`https://${host}/*`, `http://${host}/*`]);
-  if (!settings.features.cosmetic || !matches.length || (!Object.values(settings.lists).some(Boolean) && !hosts.length)) {
+  if (!settings.features.cosmetic || !matches.length) {
     if (existing.length) await chrome.scripting.unregisterContentScripts({ ids: ["saved-cosmetics"] });
     return;
   }
@@ -144,8 +197,6 @@ const recovered = chrome.declarativeNetRequest.updateSessionRules({ removeRuleId
 
 chrome.runtime.onInstalled.addListener(async (details) => {
   try {
-    const settings = await getSettings();
-    await saveSettings(settings);
     await scheduleApplyLists();
     if (details.reason === "install") await chrome.runtime.openOptionsPage();
   } catch (error) {
@@ -158,13 +209,34 @@ chrome.runtime.onStartup.addListener(() => {
     .then(() => scheduleApplyLists())
     .catch((error: unknown) => console.error("Could not restore filtering:", error));
 });
-void chrome.declarativeNetRequest.setExtensionActionOptions({ displayActionCountAsBadgeText: true })
-  .catch((error) => console.error("Could not enable the browser request-count badge:", error));
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && changes.settings) {
-    void scheduleApplyLists().catch((error: unknown) =>
-      console.error("Could not apply saved filtering settings:", error));
+async function subscriptions(operation: "refresh" | "add" | "remove", id = "", input?: string) {
+  try {
+    await scheduleApplyLists((settings) => updateSubscriptions(settings, operation, id, input), true);
+    await chrome.storage.local.remove("listError");
+  } catch (error) {
+    await chrome.storage.local.set({ listError: String(error) });
+    throw error;
   }
+}
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === "refresh") void subscriptions("refresh").catch(() => console.error("List refresh failed. See Settings."));
+});
+
+const editors = new Map<number, chrome.runtime.Port>();
+let pendingPick: { tabId: number; frame: boolean; expires: number } | undefined;
+function deliverPick(tabId: number) {
+  const editor = editors.get(tabId);
+  if (editor && pendingPick?.tabId === tabId && pendingPick.expires > Date.now()) {
+    editor.postMessage({ type: "PICK_CONTEXT", frame: pendingPick.frame });
+    pendingPick = undefined;
+  }
+}
+chrome.contextMenus.onClicked.addListener((info, tab) => {
+  if (info.menuItemId !== "block-visible" || !tab?.id) return;
+  const tabId = tab.id;
+  pendingPick = { tabId, frame: Boolean(info.frameId), expires: Date.now() + 10000 };
+  void chrome.sidePanel.open({ tabId }).then(() => deliverPick(tabId))
+    .catch(() => { pendingPick = undefined; console.error("Could not open the page controls panel."); });
 });
 function permissionsChanged() {
   void scheduleApplyLists().catch((error: unknown) => console.error("Could not update page filtering permissions:", error));
@@ -175,6 +247,10 @@ void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true })
   .catch((error) => console.error("Could not configure the page controls panel:", error));
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (changeInfo.status === "loading") {
+    void chrome.action.setTitle({ tabId, title: "Open StanBlocksAds" })
+      .catch(() => console.warn("Could not reset the tab summary."));
+  }
   if (changeInfo.status === "complete" || changeInfo.url) {
     void (async () => {
       const state = await chrome.storage.session.get(PREVIEW_KEY);
@@ -196,7 +272,11 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 chrome.runtime.onConnect.addListener((port) => {
   if (!port.name.startsWith("editor:")) return;
   const tabId = Number(port.name.slice(7));
+  editors.set(tabId, port);
+  deliverPick(tabId);
   port.onDisconnect.addListener(() => {
+    if (editors.get(tabId) !== port) return;
+    editors.delete(tabId);
     void removePreview(tabId).catch((error: unknown) => console.error("Could not clear panel preview:", error));
     void chrome.tabs.sendMessage(tabId, { type: "STOP_PICKER" }).catch(() => undefined);
   });
@@ -204,7 +284,7 @@ chrome.runtime.onConnect.addListener((port) => {
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === "PAGE_RULES" && sender.url) {
-    void pageRules(new URL(sender.url).hostname, message.tokens, message.initial).then(sendResponse)
+    void pageRules(new URL(sender.url), message.tokens, message.initial).then(sendResponse)
       .catch((error: unknown) => sendResponse({ error: String(error) }));
     return true;
   }
@@ -215,6 +295,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         .catch((error: unknown) => console.error("Could not update the page editor:", error));
     }
     return;
+  }
+  if (!sender.url?.startsWith(chrome.runtime.getURL(""))) return;
+  if (message.type === "SAVE_SETTINGS" || message.type === "SUBSCRIPTIONS") {
+    const task = message.type === "SAVE_SETTINGS"
+      ? scheduleApplyLists(async () => message.settings)
+      : subscriptions(message.operation, message.id, message.url);
+    void task.then(() => sendResponse({ ok: true, revision: message.settings?.revision }))
+      .catch((error: unknown) => sendResponse({ error: String(error) }));
+    return true;
   }
   if (message.type === "TOGGLE_SITE") {
     void (async () => {
@@ -228,8 +317,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         ? settings.pausedSites.filter((s) => hostname !== s && !hostname.endsWith(`.${s}`))
         : [...settings.pausedSites, hostname];
       await removePreview(tabId);
-      await saveSettings({ ...settings, pausedSites });
-      await scheduleApplyLists();
+      await scheduleApplyLists(async () => ({ ...settings, pausedSites }));
       sendResponse({ paused: pausedSites.includes(hostname) });
     })().catch((error: unknown) => sendResponse({ error: String(error) }));
     return true;
@@ -243,8 +331,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const hostname = String(message.hostname ?? "").toLowerCase();
       const resourceType = String(message.resourceType);
       const path = String(message.path ?? "");
-      if (site.hostname !== message.site || (await getSettings()).pausedSites.some((s) =>
-        site.hostname === s || site.hostname.endsWith(`.${s}`))) throw new Error("Reopen the editor on an active site.");
+      if (site.hostname !== message.site || siteExcluded(await getSettings(), site)) throw new Error("Reopen the editor on an active site.");
       if (!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(hostname)) {
         throw new Error("Enter a valid request hostname.");
       }
@@ -280,10 +367,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === "GET_STATE") {
     void Promise.all([
       getSettings(), chrome.declarativeNetRequest.getEnabledRulesets(),
-      chrome.storage.local.get("listHealth"), chrome.storage.session.get(PREVIEW_KEY),
+      chrome.storage.local.get("listError"), chrome.storage.session.get(PREVIEW_KEY),
     ])
       .then(([settings, enabled, state, session]) => sendResponse({
-        settings, enabled, health: state.listHealth, preview: session[PREVIEW_KEY],
+        settings, enabled: [...enabled, ...settings.subscriptions.filter((s) => !core(s.id) || settings.lists[s.id])
+          .map((s) => core(s.id) ? s.id : "subscription")], listError: state.listError, preview: session[PREVIEW_KEY],
       }))
       .catch((error: unknown) => sendResponse({ error: String(error) }));
     return true;

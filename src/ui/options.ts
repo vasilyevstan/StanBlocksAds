@@ -1,13 +1,39 @@
-import { convertFilters } from "../shared/filters.js";
-import { getSettings, saveSettings, type Preset } from "../shared/settings.js";
+import { convertFilters, domain } from "../shared/filters.js";
+import { getSettings, protection, saveSettings, type Preset, type Settings } from "../shared/settings.js";
+import { sources, subscriptionURL } from "../shared/sources.js";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const presets: { id: Preset; title: string; detail: string }[] = [
   { id: "conservative", title: "Conservative", detail: "Ads only, with no automatic page changes." },
   { id: "balanced", title: "Balanced", detail: "Ads, trackers and page cleanup." },
-  { id: "strict", title: "Strict", detail: "Balanced plus cookie banners and YouTube cleanup. Some sites may need an exception." },
+  { id: "strict", title: "Strict", detail: "Adds cookie banners and YouTube cleanup. Can break some sites." },
 ];
 let settings: Awaited<ReturnType<typeof getSettings>>;
+const text = (id: string) => $<HTMLTextAreaElement>(id);
+const control = (id: string) => $<HTMLInputElement>(id);
+const groups = {
+  extras: { summaries: "Hide Google AI overviews", distractions: "Basic distraction control" },
+  controls: { contextMenu: "Right-click to block an ad", badge: "Show count on toolbar", panelCount: "Show count in Page controls",
+    automatic: "Update lists daily", advanced: "Show advanced options" },
+  developer: { devtools: "Page controls in DevTools", debug: "Debug console counts" },
+};
+
+function summary() {
+  const next = readControls();
+  const base = protection(next.preset);
+  const modified = JSON.stringify(base.lists) !== JSON.stringify(next.lists) ||
+    JSON.stringify(base.features) !== JSON.stringify(next.features);
+  const extra = Number(next.controls.distractions) + Number(next.controls.summaries) +
+    settings.subscriptions.filter((s) => !Object.hasOwn(next.lists, s.id)).length;
+  $("level").textContent = `${modified ? "Customized" : "Standard"} · ${extra} extra${extra === 1 ? "" : "s"}`;
+  $("advanced-options").hidden = !next.controls.advanced;
+  $("extra-note").classList.toggle("warning", !next.features.cosmetic && (next.controls.distractions || next.controls.summaries));
+}
+
+function status(id: string, message: string, error = false) {
+  $(id).textContent = message;
+  $(id).classList.toggle("error", error);
+}
 
 function render(): void {
   $("presets").innerHTML = presets.map((preset) =>
@@ -22,7 +48,28 @@ function render(): void {
     const [group, field] = key.split(".") as ["lists" | "features", string];
     return `<label><input type="checkbox" data-group="${group}" data-field="${field}" ${settings[group][field as keyof typeof settings[typeof group]] ? "checked" : ""}>${title}</label>`;
   }).join("");
-  ($("rules") as HTMLTextAreaElement).value = settings.customFilters;
+  for (const [id, entries] of Object.entries(groups)) {
+    $(id).innerHTML = Object.entries(entries).map(([key, label]) =>
+      `<label><input type="checkbox" id="${key}" data-control ${settings.controls[key as keyof Settings["controls"]] ? "checked" : ""}>${label}</label>`).join("");
+  }
+  text("rules").value = settings.customFilters;
+  text("disabled").value = settings.disabledFilters;
+  text("only").value = settings.onlySites.join("\n");
+  summary();
+  renderSaved();
+  document.querySelectorAll<HTMLInputElement>('input[name="preset"]').forEach((input) => {
+    input.addEventListener("change", () => {
+      const base = protection(input.value as Preset);
+      const defaults: Record<string, boolean> = { ...base.lists, ...base.features };
+      document.querySelectorAll<HTMLInputElement>("[data-field]").forEach((toggle) => {
+        toggle.checked = defaults[toggle.dataset.field!];
+      });
+    });
+  });
+  $("general").addEventListener("change", summary);
+}
+
+function renderSaved() {
   const savedRules = $("saved-rules");
   savedRules.replaceChildren();
   settings.customCosmetic.forEach((rule) => {
@@ -34,38 +81,19 @@ function render(): void {
     remove.type = "button";
     remove.textContent = "Remove";
     remove.setAttribute("aria-label", `Remove ${rule.selector} on ${rule.hostname}`);
-    remove.addEventListener("click", async () => {
-      const current = await getSettings();
-      settings = { ...current, customCosmetic: current.customCosmetic.filter((r) =>
-        r.hostname !== rule.hostname || r.selector !== rule.selector) };
-      await saveSettings(settings);
-      render();
+    const edit = document.createElement("button");
+    edit.textContent = "Move to editor";
+    edit.addEventListener("click", () => {
+      append("rules", `${rule.hostname}##${rule.selector}`);
+      remove.click();
     });
-    row.append(description, remove);
+    remove.addEventListener("click", () => {
+      settings.customCosmetic = settings.customCosmetic.filter((r) => r !== rule);
+      renderSaved();
+      status("rule-status", "Save valid rules to apply your changes.");
+    });
+    row.append(description, edit, remove);
     savedRules.append(row);
-  });
-  document.querySelectorAll<HTMLInputElement>('input[name="preset"]').forEach((input) => {
-    input.addEventListener("change", () => {
-      if (!input.checked) return;
-      const selected = input.value as Preset;
-      const defaults = selected === "conservative"
-        ? { ads: true, trackers: false, cookies: false, cosmetic: false, youtube: false }
-        : selected === "strict"
-          ? { ads: true, trackers: true, cookies: true, cosmetic: true, youtube: true }
-          : { ads: true, trackers: true, cookies: false, cosmetic: true, youtube: false };
-      settings = {
-        ...settings, preset: selected,
-        lists: { ads: defaults.ads, trackers: defaults.trackers, cookies: defaults.cookies },
-        features: { cosmetic: defaults.cosmetic, youtube: defaults.youtube },
-      };
-      document.querySelectorAll<HTMLInputElement>("[data-group]").forEach((toggle) => {
-        const key = `${toggle.dataset.group}.${toggle.dataset.field}`;
-        toggle.checked = key === "lists.ads" ? defaults.ads
-          : key === "lists.trackers" ? defaults.trackers
-            : key === "lists.cookies" ? defaults.cookies
-              : key === "features.cosmetic" ? defaults.cosmetic : defaults.youtube;
-      });
-    });
   });
 }
 
@@ -79,68 +107,74 @@ function readControls(): typeof settings {
     (next[group] as Record<string, boolean>)[field as string] = input.checked;
   });
   next.setupComplete = true;
+  for (const input of document.querySelectorAll<HTMLInputElement>("[data-control]")) {
+    next.controls[input.id as keyof Settings["controls"]] = input.checked;
+  }
   return next;
 }
 
 $("save").addEventListener("click", async () => {
   try {
-    settings = readControls();
-    if (settings.features.cosmetic && !await chrome.permissions.contains({
+    status("status", "Saving…");
+    $("save").setAttribute("disabled", "");
+    const next = readControls();
+    if (next.features.cosmetic && !await chrome.permissions.contains({
       origins: ["http://*/*", "https://*/*"],
     })) {
       const granted = await chrome.permissions.request({
         origins: ["http://*/*", "https://*/*"],
       });
       if (!granted) {
-        settings.features.cosmetic = false;
+        next.features.cosmetic = false;
         const toggle = document.querySelector<HTMLInputElement>('[data-group="features"][data-field="cosmetic"]');
         if (toggle) toggle.checked = false;
       }
     }
-    if (settings.features.youtube && !await chrome.permissions.contains({
+    if (next.features.youtube && !await chrome.permissions.contains({
       origins: ["https://www.youtube.com/*", "https://m.youtube.com/*", "https://youtube.com/*"],
     })) {
       const granted = await chrome.permissions.request({
         origins: ["https://www.youtube.com/*", "https://m.youtube.com/*", "https://youtube.com/*"],
       });
       if (!granted) {
-        settings.features.youtube = false;
+        next.features.youtube = false;
         const toggle = document.querySelector<HTMLInputElement>('[data-group="features"][data-field="youtube"]');
         if (toggle) toggle.checked = false;
       }
     }
     const current = await getSettings();
-    settings = { ...current, setupComplete: true, lists: settings.lists, features: settings.features, preset: settings.preset };
-    await saveSettings(settings);
-    const status = $("status");
-    status.textContent = settings.features.cosmetic
+    if (next.controls.automatic && !current.controls.automatic) await grantLists(current);
+    const updated = { ...current, setupComplete: true, lists: next.lists, features: next.features, controls: next.controls, preset: next.preset };
+    await saveSettings(updated);
+    Object.assign(settings, { lists: updated.lists, features: updated.features, controls: updated.controls, preset: updated.preset });
+    await renderLists();
+    status("status", settings.features.cosmetic
       ? "Settings saved on this device. Reload open pages to apply page-cleanup changes."
-      : "Settings saved on this device. Network filtering remains active; page cleanup needs site access.";
-    status.classList.remove("error");
+      : "Settings saved on this device. Page cleanup is off.");
   } catch (error) {
-    $("status").textContent = `Could not save settings: ${String(error)}`;
-    $("status").classList.add("error");
+    status("status", `Could not save settings: ${String(error)}`, true);
+  } finally {
+    $("save").removeAttribute("disabled");
   }
 });
 
 $("preview-rules").addEventListener("click", () => {
   const conversion = convertFilters(($("rules") as HTMLTextAreaElement).value);
   const unsupported = Object.entries(conversion.skipped).map(([reason, count]) => `${reason}: ${count}`).join(", ");
-  $("rule-status").textContent = `${conversion.network.length} network and ${conversion.cosmetic.length} cosmetic rules parsed.${unsupported ? ` Not imported: ${unsupported}.` : ""}`;
+  status("rule-status", `${conversion.network.length} network and ${conversion.cosmetic.length} cosmetic rules parsed.${unsupported ? ` Not imported: ${unsupported}.` : ""}`, !!conversion.lineErrors.length);
 });
 
-$("save-rules").addEventListener("click", async () => {
-  const conversion = convertFilters(($("rules") as HTMLTextAreaElement).value, 100000);
+async function saveRules() {
+  const conversion = convertFilters(text("rules").value, 100000);
   if (conversion.lineErrors.length) {
     $("rule-status").textContent = `Rules not saved. Correct unsupported lines: ${conversion.lineErrors.slice(0, 5).map((error) => `${error.reason}: ${error.line}`).join(" | ")}`;
     $("rule-status").classList.add("error");
     return;
   }
   const old = await getSettings();
-  if (conversion.network.length + old.pausedSites.length > 30000 || conversion.network.filter((r) => r.condition.regexFilter).length > 1000) {
-    $("rule-status").textContent = "Rules exceed Chrome's limit of 30,000 dynamic rules or 1,000 regexes.";
-    $("rule-status").classList.add("error");
-    return;
+  if (old.customFilters !== settings.customFilters || old.disabledFilters !== settings.disabledFilters ||
+      old.onlySites.join("\n") !== settings.onlySites.join("\n") || JSON.stringify(old.customCosmetic) !== savedVisual) {
+    throw new Error("Rules changed elsewhere. Copy any edits, then reload Settings.");
   }
   if (conversion.cosmetic.some((rule) => !rule.include.length || rule.exception || rule.exclude.length)) {
     $("rule-status").textContent = "Use explicit hostnames for imported cosmetic filters. Exceptions and exclusions are not supported in imports.";
@@ -156,27 +190,157 @@ $("save-rules").addEventListener("click", async () => {
     $("rule-status").classList.add("error");
     return;
   }
-  try {
-    const oldNetwork = convertFilters(old.customFilters, 100000).network;
-    await chrome.declarativeNetRequest.updateDynamicRules({
-      removeRuleIds: oldNetwork.map((rule) => rule.id),
-      addRules: conversion.network,
-    });
-    settings = { ...old, customFilters: ($("rules") as HTMLTextAreaElement).value, importedCosmetic: newCosmetic };
-    await saveSettings(settings);
-    $("rule-status").textContent = `${conversion.network.length + newCosmetic.length} rules saved locally.`;
-    $("rule-status").classList.remove("error");
-  } catch (error) {
-    await chrome.declarativeNetRequest.updateDynamicRules({
-      removeRuleIds: conversion.network.map((rule) => rule.id),
-      addRules: convertFilters(old.customFilters, 100000).network,
-    }).catch((rollbackError: unknown) => console.error("Could not roll back failed rule import:", rollbackError));
-    $("rule-status").textContent = `Could not apply rules: ${String(error)}. Previous settings remain.`;
-    $("rule-status").classList.add("error");
-  }
+  const onlySites = [...new Set(text("only").value.toLowerCase().split(/\s+/).filter(Boolean))];
+  if (onlySites.some((site) => !domain.test(site))) throw new Error("Use domain names only, without paths or protocols.");
+  const next = { ...old, onlySites, customFilters: text("rules").value, importedCosmetic: newCosmetic,
+    customCosmetic: settings.customCosmetic, disabledFilters: text("disabled").value };
+  await saveSettings(next);
+  settings = next;
+  savedVisual = JSON.stringify(settings.customCosmetic);
+  status("rule-status", `${conversion.network.length + newCosmetic.length} rules saved locally. Reload open pages to apply.`);
+}
+$("save-rules").addEventListener("click", () => {
+  status("rule-status", "Saving…");
+  void saveRules().catch((error: unknown) => status("rule-status", `Rules not saved: ${String(error)}`, true));
 });
 
-void getSettings().then((value) => { settings = value; render(); });
+function append(id: string, lines: string) {
+  const editor = text(id);
+  editor.value += (editor.value && !editor.value.endsWith("\n") ? "\n" : "") + lines;
+  editor.focus();
+  status("rule-status", "Review the editor, then save to apply.");
+}
+for (const [id, from, to] of [["disable", "rules", "disabled"], ["enable", "disabled", "rules"]]) {
+  $(id).onclick = () => {
+    const input = text(from);
+    if (!input.value) return;
+    const start = input.value.slice(0, input.selectionStart).lastIndexOf("\n") + 1;
+    const end = input.value.indexOf("\n", Math.max(input.selectionStart, input.selectionEnd - 1));
+    append(to, input.value.slice(start, end < 0 ? undefined : end + 1));
+    input.value = input.value.slice(0, start) + (end < 0 ? "" : input.value.slice(end + 1));
+  };
+}
+control("import").onchange = async () => {
+  const file = control("import").files?.[0];
+  if (!file) return;
+  try { append("rules", await file.text()); }
+  catch (error) { status("rule-status", String(error), true); }
+  control("import").value = "";
+};
+const operation = $<HTMLSelectElement>("operation");
+operation.onchange = () => {
+  $("css").hidden = operation.value !== "hide";
+  $("target-label").textContent = ["domain", "hide"].includes(operation.value) ? "Domain" : "URL";
+};
+$("append").onclick = () => {
+  try {
+    const target = control("target").value.trim();
+    const mode = operation.value;
+    if (mode === "hide" || mode === "domain") {
+      if (!domain.test(target)) throw new Error("Enter a domain without a protocol or path.");
+      const selector = control("css").value.trim();
+      if (mode === "hide" && !selector) throw new Error("Enter a CSS selector.");
+      append("rules", mode === "hide" ? `${target}##${selector}` : `@@||${target}^$document`);
+    } else {
+      const url = new URL(target);
+      if (!/^https?:$/.test(url.protocol) || url.username || url.password || /[$|*^#]/.test(target)) {
+        throw new Error("Use an HTTP(S) URL without credentials, fragments or filter operators.");
+      }
+      append("rules", mode === "page" ? `@@|${url.href}|$document` : `|${url.href}`);
+    }
+  } catch (error) { status("rule-status", String(error), true); }
+};
+
+const catalog = $<HTMLSelectElement>("catalog");
+const report = fetch("report.json").then((r): Promise<{
+  generatedAt: string; lists: { id: string; networkBuilt: number; cosmeticsParsed: number }[];
+}> => r.json());
+async function grantLists(current: Settings, url?: string) {
+  const urls = url ? [url] : [...Object.keys(current.lists).map((id) => sources[id][1]), ...current.subscriptions.map((s) => s.url)];
+  const origins = [...new Set(urls.map((value) => `https://${new URL(value).hostname}/*`))];
+  if (!await chrome.permissions.request({ origins })) throw new Error("List access was not granted.");
+}
+async function renderLists() {
+  const build = await report;
+  $("active-lists").replaceChildren();
+  let total = 0;
+  function row(id: string, url: string, network: number, cosmetic: number, date: number, removable: boolean, skipped = 0) {
+    const core = Object.hasOwn(settings.lists, id);
+    const active = !core || settings.lists[id as keyof Settings["lists"]];
+    if (active) total += network;
+    const item = document.createElement("div");
+    item.className = "row";
+    const link = document.createElement("a");
+    link.textContent = sources[id]?.[0] ?? url;
+    link.href = url;
+    link.target = "_blank";
+    link.rel = "noreferrer";
+    const info = document.createElement("span");
+    info.textContent = `${active ? "On" : "Off"} · ${network} network · ${cosmetic} cosmetic${skipped ? ` · ${skipped} skipped` : ""} · ${new Date(date).toLocaleDateString()}`;
+    item.append(link, info);
+    if (removable) {
+      const button = document.createElement("button");
+      button.textContent = core ? "Use bundled" : "Unsubscribe";
+      button.onclick = () => void changeList("remove", id);
+      item.append(button);
+    }
+    $("active-lists").append(item);
+  }
+  for (const list of build.lists) {
+    if (!settings.subscriptions.some((s) => s.id === list.id)) {
+      row(list.id, sources[list.id][1], list.networkBuilt, list.cosmeticsParsed, Date.parse(build.generatedAt), false);
+    }
+  }
+  for (const s of settings.subscriptions) row(s.id, s.url, s.network, s.cosmetic, s.updated, true, s.skipped);
+  $("totals").textContent = `${total.toLocaleString()} network rules in active lists. These include exceptions, not just blocks.`;
+  summary();
+}
+async function changeList(action: string, id = "", input?: string) {
+  const buttons = document.querySelectorAll<HTMLButtonElement>("#lists button");
+  buttons.forEach((b) => b.disabled = true);
+  status("list-status", "Applying filter lists…");
+  try {
+    const url = input === undefined ? undefined : subscriptionURL(input);
+    if (action !== "remove") await grantLists(settings, url ?? sources[id]?.[1]);
+    const result = await chrome.runtime.sendMessage({ type: "SUBSCRIPTIONS", operation: action, id, url });
+    if (!result?.ok) throw new Error(result?.error ?? "No response from Chrome.");
+    settings.subscriptions = (await getSettings()).subscriptions;
+    await renderLists();
+    status("list-status", "Lists applied. Reload open pages for cleanup changes.");
+  } catch (error) { status("list-status", String(error), true); }
+  finally { buttons.forEach((b) => b.disabled = false); }
+}
+for (const [id, [name]] of Object.entries(sources)) {
+  if (!["ads", "trackers", "cookies"].includes(id)) catalog.add(new Option(name, id));
+}
+function sourceLink() { $<HTMLAnchorElement>("source").href = sources[catalog.value][1]; }
+catalog.onchange = sourceLink;
+sourceLink();
+$("refresh").onclick = () => void changeList("refresh");
+$("subscribe").onclick = () => void changeList("add", catalog.value);
+$("subscribe-url").onclick = () => void changeList("add", "", control("list-url").value.trim());
+let savedVisual: string;
+void getSettings().then(async (value) => {
+  settings = value;
+  savedVisual = JSON.stringify(value.customCosmetic);
+  render();
+  await renderLists();
+  const { listError } = await chrome.storage.local.get("listError");
+  if (typeof listError === "string") status("list-status", listError, true);
+}).catch((error: unknown) => status("status", String(error), true));
+
+const links = document.querySelectorAll<HTMLAnchorElement>("nav a");
+function highlightSection() {
+  const bottom = window.scrollY + innerHeight >= document.documentElement.scrollHeight - 1;
+  const active = bottom ? links[links.length - 1] :
+    [...links].filter((link) => $(link.hash.slice(1)).getBoundingClientRect().top <= 90).at(-1) ?? links[0];
+  for (const link of links) {
+    if (link === active) link.setAttribute("aria-current", "location");
+    else link.removeAttribute("aria-current");
+  }
+}
+highlightSection();
+window.addEventListener("scroll", highlightSection, { passive: true });
 void fetch("CREDITS").then((response) => {
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response.text();

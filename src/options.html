@@ -1,25 +1,73 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>StanBlocksAds settings</title><link rel="stylesheet" href="ui.css"></head>
-<body>
-<header><h1>StanBlocksAds</h1><p>Choose your protection. You can change any setting later.</p></header>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>StanBlocksAds settings</title><link rel="icon" href="icons/32.png"><link rel="stylesheet" href="ui.css"></head>
+<body class="settings">
+<header><h1><img src="icons/48.png" width="38" height="38" alt="">StanBlocksAds</h1>
+  <nav aria-label="Settings">
+    <a href="#general"><svg viewBox="0 0 24 24"><path d="M3 7h5m4 0h9M3 17h9m4 0h5"/><circle cx="10" cy="7" r="2"/><circle cx="14" cy="17" r="2"/></svg>General</a>
+    <a href="#lists"><svg viewBox="0 0 24 24"><path d="M3 5h18l-7 8v5l-4 2v-7z"/></svg>Filter lists</a>
+    <a href="#customize"><svg viewBox="0 0 24 24"><path d="m4 16 13-13 4 4-13 13H4zM14 6l4 4"/></svg>Customize</a>
+    <a href="#stats"><svg viewBox="0 0 24 24"><path d="M5 19v-6m7 6V4m7 15V8"/></svg>Stats &amp; support</a>
+  </nav>
+  <p>Private by default<br>Stored on this device</p>
+</header>
 <main>
-  <section><h2>Protection level</h2><p>Each preset is a starting point, not a lock.</p>
+  <section id="general"><h2>Protection level</h2><p>Choose a starting point. Switching levels resets the five core filters, not your extras or private rules.</p>
     <div class="stack" id="presets"></div>
-  </section>
-  <section><h2>Fine-tune</h2><p>To hide page elements, Chrome asks for permission to read and change pages you visit. You can decline and keep network blocking.</p>
+    <div class="row"><h3>Core filters</h3><output id="level"></output></div>
     <div class="switches" id="switches"></div>
+    <p>Hiding elements and YouTube cleanup need page access. You can decline and keep network blocking.</p>
+    <h3>Extra cleanup</h3>
+    <div class="switches" id="extras"></div>
+    <p id="extra-note">Basic distractions include newsletter and survey pop-ups, notification prompts and floating video ads. Both extras need Hide page elements.</p>
+    <details id="preferences" open><summary>Browser controls</summary><div class="switches" id="controls"></div>
+      <div id="advanced-options" hidden><p>Reopen DevTools after changing its panel setting. Debug output includes rule counts only.</p><div class="switches" id="developer"></div></div>
+    </details>
     <div class="actions"><button class="primary" id="save">Save settings</button></div>
     <p class="status" id="status" role="status" aria-live="polite"></p>
   </section>
-  <section><h2>Your rules</h2><p>Rules stay on this device. Paste plain-text AdBlock rules; unsupported lines are reported rather than silently broadened.</p>
+  <section id="lists"><div class="row"><h2>Filter lists</h2><button id="refresh">Update now</button></div>
+    <p>Updates contact publishers directly. Update enabled core lists and subscriptions now, or enable daily updates in Browser controls. The extension itself stays manual.</p>
+    <p class="status" id="list-status" role="status"></p>
+    <div id="active-lists"></div>
+    <h3>Extend your level</h3>
+    <p>For potential threat counts, subscribe to HaGeZi TIF Mini. It filters requests to listed domains, not page navigation. It is not a malware scanner.</p>
+    <p>Subscriptions apply immediately. Only supported rules run. Acceptable Ads allows some advertising; choose one variant or leave both off.</p>
+    <div class="actions"><select id="catalog" aria-label="Additional list"></select><button id="subscribe">Subscribe</button><a id="source" target="_blank" rel="noreferrer">View source</a></div>
+    <details><summary>Custom subscription</summary>
+      <label for="list-url">Direct HTTPS link to a plain-text list you trust</label>
+      <div class="actions"><input type="url" id="list-url" placeholder="https://example.org/filters.txt" autocomplete="off"><button id="subscribe-url">Subscribe to URL</button></div>
+    </details>
+  </section>
+  <section id="customize"><h2>Customize</h2><p>Right-click a visible ad and choose <strong>Block this ad</strong> for a live preview, or add a rule below.</p>
+    <details><summary>Build a rule</summary>
+      <select id="operation" aria-label="Rule type">
+        <option value="block">Block requests starting with a URL</option><option value="hide">Hide a section on a site</option>
+        <option value="page">Allow this exact page</option><option value="domain">Allow a domain and subdomains</option>
+      </select>
+      <label id="target-label" for="target">URL</label><input id="target" autocomplete="off">
+      <input id="css" hidden aria-label="CSS selector" placeholder=".sponsored">
+      <div class="actions"><button id="append">Add to editor</button></div>
+    </details>
+    <h3>Your rules</h3>
     <div id="saved-rules" class="stack" aria-label="Saved visual filters"></div>
-    <label for="rules">Custom filters</label><textarea id="rules" spellcheck="false" placeholder="||ads.example^&#10;example.com##.sponsored"></textarea>
+    <label for="import">Append a private text file</label><input id="import" type="file" accept=".txt,text/plain">
+    <label for="rules">Active filters</label><textarea id="rules" spellcheck="false" placeholder="||ads.example^&#10;example.com##.sponsored"></textarea>
+    <details><summary>Syntax help and disabled filters</summary>
+      <p>One filter per line. Use <code>||ads.example^</code> for requests, <code>news.example##.promo</code> to hide a section, or <code>@@||news.example^$document</code> to allow a site. Move lines between editors to disable or restore them.</p>
+      <div class="actions"><button id="disable">Disable selected lines</button><button id="enable">Restore selected lines</button></div>
+      <label for="disabled">Disabled filters</label><textarea id="disabled" spellcheck="false"></textarea>
+    </details>
+    <details><summary>Block only on selected domains</summary>
+      <label for="only">One domain per line, including its subdomains. Leave empty to block everywhere except allowed sites.</label>
+      <textarea id="only" spellcheck="false" placeholder="news.example"></textarea>
+    </details>
     <div class="actions"><button id="preview-rules">Check rules</button><button class="primary" id="save-rules">Save valid rules</button></div>
     <p class="status" id="rule-status" role="status" aria-live="polite"></p>
   </section>
-  <section><h2>Local by design</h2><p>Settings and custom filters are stored on this device. No browsing history or page snapshots are collected or sent anywhere.</p><span class="badge">No telemetry</span></section>
-  <section><details><summary>Filter sources and licenses</summary><p id="credits"></p></details></section>
+  <section id="stats"><h2>Stats &amp; support</h2><p id="totals"></p>
+    <p>Settings and private rules stay on this device. No browsing history, usage reports or page snapshots are collected. If a site breaks, pause it from Page controls and reload.</p>
+    <details><summary>Filter sources and licenses</summary><p id="credits"></p></details></section>
 </main>
 <script type="module" src="options.js"></script>
 </body></html>

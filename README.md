@@ -22,7 +22,7 @@ Chrome Web Store and does not use telemetry, remote code, or account sync.
 Use the extension only on devices and browsers where its installation is
 permitted. To update, run `npm run build` again and press **Reload** on the
 extension. The build needs an internet connection. `npm run package` creates
-`StanBlocksAds-1.0.0.zip` from the last public-list build. Extract it before
+`StanBlocksAds-1.1.0.zip` from the last public-list build. Extract it before
 loading on a second permitted computer. Keep the previous directory for
 rollback: replace the files in place and reload. Device settings stay local.
 
@@ -30,12 +30,17 @@ rollback: replace the files in place and reload. Device settings stay local.
 
 - Conservative starts with ads only. Balanced adds trackers and page cleanup;
   Strict adds cookie filtering and YouTube cleanup. Adjust individual switches
-  in Settings. Pause or resume the current site from the toolbar panel.
+  in Settings. Switching levels resets only the five core switches. Extra
+  lists, optional distraction and AI cleanup, exceptions and local filters
+  are separate. Automatic hiding requires **Hide page elements** and page access.
+  Pause or resume the current site from the toolbar panel.
 - Block supported EasyList and EasyPrivacy network rules with Chrome's native
   `declarativeNetRequest`.
 - Hide supported EasyList and cookie-list cosmetic selectors where access was
   granted. Cookie banners are hidden; buttons are never clicked.
-- Open the side panel, select an element, inspect its selector and match count,
+- Right-click a visible ad and choose **Block this ad**. On permitted pages
+  with cleanup enabled, the editor starts with the clicked element. If the
+  target is unavailable, pick it on the page instead. Inspect its selector and match count,
   and preview it before saving. A network test is separate, explicit, scoped
   to the current tab, request host, optional path prefix and resource type,
   and reloads that tab. Network previews require Chrome 145 or later.
@@ -43,19 +48,50 @@ rollback: replace the files in place and reload. Device settings stay local.
   subdomains (`$top=example.org,image`). A finished test is not proof of a match.
   Cancel clears the draft. Undoing a cosmetic
   change is immediate; restoring blocked page resources may require a reload.
-- Paste plain-text rules in Options, check them, then save. Use explicit sites
+- Under **Customize**, paste or append a plain-text file, check it, then save.
+  Guided rules can block a URL prefix, hide a section or allow a page or site.
+  Use explicit sites
   for cosmetic imports (`news.example##.paid-card`). Remove a line or prefix
-  it with `!` to disable it. Unsupported filters are reported by line.
+  it with `!` to disable it, or move lines into the disabled editor.
+  To filter only selected sites, enter domains under **Block only on selected
+  domains**. This includes subdomains. An empty list restores global filtering.
+  Unsupported filters are reported by line.
   Custom rules, permissions and exceptions
   stay on the device and are never included in the repository or release zip.
-- The toolbar badge uses Chrome's built-in network request action count; it
-  does not count cosmetic hiding.
+- The blue shield shows Chrome's native per-tab action count. Open it for
+  a snapshot of network blocks by list (ads, trackers, potential threats,
+  other). Refresh updates the breakdown and tooltip. It excludes allows
+  and hidden elements. It counts repeated requests, not unique domains.
+  Chrome may withhold match data without an active toolbar grant or after
+  frequent reads. No extra feedback permission is required in the release.
+  The optional HaGeZi TIF Mini list flags requests to listed domains. A hit
+  is not proof of an infection, and no hits does not establish that a site
+  is safe. This does not scan files or block top-level navigation.
+- **Browser controls** manages right-click, count displays, daily list refresh
+  and advanced options (DevTools panel and count-only debug logging).
 
 Some sites or browser-managed pages cannot be inspected by extensions. Network
 preview intentionally does not block the main-frame page. YouTube changes
 frequently; filtering there is best-effort, and stream-inserted ads may remain.
 
 ## Filter lists and licenses
+
+**Update now** refreshes enabled core lists and subscriptions. Daily
+refresh is opt-in. The extension itself still updates manually. Use
+**Use bundled** to revert a core list or **Unsubscribe** to remove an
+extra. Optional data comes directly from the selected publisher, not from
+the zip. Like any direct download, this exposes your IP to that publisher.
+Choose trusted direct HTTPS links only. Requests omit credentials and
+reject redirects. Custom lists must be UTF-8 plain text, at most 24 MiB.
+No remote scripts or procedural filters run.
+
+The two Acceptable Ads variants are mutually exclusive and off by default.
+They import supported request and cosmetic exceptions, not whole-page
+allowances. The privacy variant is the publisher's selection, not a
+guarantee against tracking. Public lists are partial translations; skipped
+entries are reported. Core replacements and extra lists share Chrome's
+30,000 dynamic-rule capacity with personal rules. Failed downloads or
+over-budget changes keep the last working configuration.
 
 `npm run build` fetches EasyList, EasyPrivacy and EasyList Cookie List from
 their publishers, verifies the list format, hashes each source, translates the

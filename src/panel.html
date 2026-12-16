@@ -2,7 +2,21 @@
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>StanBlocksAds · Page controls</title><link rel="stylesheet" href="ui.css"></head>
 <body>
-<header><div class="row"><h1>Page controls</h1><button class="quiet" id="settings">Settings</button></div><p id="site">Checking this page…</p><div class="actions"><button id="pause-site">Pause this site</button></div></header>
+<header>
+  <div class="row"><h1><img src="icons/32.png" width="26" height="26" alt="">Page controls</h1><button class="quiet" id="settings">Settings</button></div>
+  <p id="site">Checking this page…</p>
+  <div id="blocked" hidden>
+    <div class="row"><strong id="total" role="status">Counting network blocks…</strong><button id="refresh-count">Refresh</button></div>
+    <dl id="breakdown" hidden>
+      <dt>Ads</dt><dd id="ads-count"></dd>
+      <dt>Trackers</dt><dd id="trackers-count"></dd>
+      <dt>Potential threats</dt><dd id="threats-count"></dd>
+      <dt>Other blocks</dt><dd id="other-count"></dd>
+    </dl>
+    <p id="count-note"></p>
+  </div>
+  <div class="actions"><button id="pause-site">Pause this site</button></div>
+</header>
 <main>
   <section><div class="row"><h2>Hide an element</h2><span class="badge">Preview first</span></div>
     <p>Pick something on this page, then choose its selector. The outline disappears when you leave picker mode.</p>
