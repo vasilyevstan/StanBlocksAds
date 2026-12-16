@@ -1,0 +1,216 @@
+export type NetworkRule = chrome.declarativeNetRequest.Rule;
+
+export interface CosmeticRule {
+  selector: string;
+  include: string[];
+  exclude: string[];
+  exception?: boolean;
+  list?: "ads" | "trackers" | "cookies";
+}
+
+export interface Conversion {
+  network: NetworkRule[];
+  cosmetic: CosmeticRule[];
+  skipped: Record<string, number>;
+  lineErrors: { line: string; reason: string }[];
+}
+
+const resourceTypes: Record<string, string> = {
+  script: "script", image: "image", stylesheet: "stylesheet",
+  xmlhttprequest: "xmlhttprequest", subdocument: "sub_frame",
+  media: "media", font: "font", websocket: "websocket", ping: "ping", other: "other", object: "object",
+};
+const domain = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+
+function skip(result: Conversion, reason: string): void {
+  result.skipped[reason] = (result.skipped[reason] ?? 0) + 1;
+}
+
+function validSelector(selector: string): boolean {
+  if (!selector || selector.length > 1000 || /[{};@]|\/\*|^\+js\(|^(\*|body|html|:root)$/i.test(selector)) return false;
+  if (typeof document === "undefined") return !/url\s*\(|:has-text|:-abp-|:xpath/i.test(selector);
+  try {
+    document.createDocumentFragment().querySelector(selector);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function convertFilters(text: string, startId = 1): Conversion {
+  const result: Conversion = { network: [], cosmetic: [], skipped: {}, lineErrors: [] };
+  let nextId = startId;
+  const lines = text.split(/\r?\n/);
+  const disabled = new Set(lines.filter((line) => /[$,]badfilter(?:,|$)/.test(line))
+    .map((line) => line.trim().replace(/([$,])badfilter,/, "$1").replace(/[$,]badfilter$/, "")));
+  const seen = new Set<string>();
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || line.startsWith("!") || line.startsWith("[Adblock")) continue;
+    if (disabled.has(line)) { skip(result, "disabled"); continue; }
+    if (seen.has(line)) { skip(result, "duplicate"); continue; }
+    seen.add(line);
+    const exception = line.match(/^([^#]*)#@#(.+)$/);
+    const cosmetic = line.match(/^([^#]*)##(.+)$/);
+    if (exception || cosmetic) {
+      const hosts = (exception?.[1] ?? cosmetic?.[1] ?? "").split(",").filter(Boolean);
+      const selector = (exception?.[2] ?? cosmetic?.[2] ?? "").trim();
+      if (!validSelector(selector) || /:has\(|:has-text|:-abp-|:xpath/.test(selector) ||
+          hosts.some((h) => !domain.test(h.replace(/^~/, "")))) {
+        skip(result, "unsupported_cosmetic");
+        result.lineErrors.push({ line: raw, reason: "unsupported_cosmetic" });
+        continue;
+      }
+      result.cosmetic.push({
+        selector,
+        include: hosts.filter((host) => !host.startsWith("~")),
+        exclude: hosts.filter((host) => host.startsWith("~")).map((host) => host.slice(1)),
+        exception: Boolean(exception),
+      });
+      continue;
+    }
+
+    if (line.startsWith("#") || /#(?:\?#|\$#|%#|\^|@)/.test(line)) {
+      skip(result, "unsupported_cosmetic");
+      result.lineErrors.push({ line: raw, reason: "unsupported_cosmetic" });
+      continue;
+    }
+    if (/(?:^|[$,])(?:redirect|csp|removeparam|rewrite|replace|header|method|denyallow)(?:=|,|$)/i.test(line)) {
+      skip(result, "unsupported_modifier");
+      result.lineErrors.push({ line: raw, reason: "unsupported_modifier" });
+      continue;
+    }
+    const regex = line.match(/^(@@)?\/((?:\\.|[^/])+)\/(?:\$(.*))?$/);
+    const [pattern, ...optionParts] = regex ? [line, regex[3] ?? ""] : line.split("$");
+    let urlFilter = pattern;
+    if (!urlFilter) {
+      skip(result, "empty_pattern");
+      result.lineErrors.push({ line: raw, reason: "empty_pattern" });
+      continue;
+    }
+    const options = optionParts.join("$").split(",").map((value) => value.trim()).filter(Boolean);
+    const allow = urlFilter.startsWith("@@");
+    if (allow) urlFilter = urlFilter.slice(2);
+    const resource: chrome.declarativeNetRequest.ResourceType[] = [];
+    const excludedResource: chrome.declarativeNetRequest.ResourceType[] = [];
+    let thirdParty: chrome.declarativeNetRequest.DomainType | undefined;
+    let initiatorDomains: string[] | undefined;
+    let excludedInitiatorDomains: string[] | undefined;
+    let topDomains: string[] | undefined;
+    let matchCase = false;
+    let important = false;
+    let allowAll = false;
+    let supported = true;
+    for (const option of options) {
+      if (option === "third-party") thirdParty = "thirdParty" as chrome.declarativeNetRequest.DomainType;
+      else if (option === "~third-party") thirdParty = "firstParty" as chrome.declarativeNetRequest.DomainType;
+      else if (option === "match-case") matchCase = true;
+      else if (option === "important") important = true;
+      else if (option === "document" && allow) allowAll = true;
+      else if (option.startsWith("top=") && domain.test(option.slice(4)) && !topDomains &&
+        typeof chrome !== "undefined" && Object.hasOwn(chrome.declarativeNetRequest, "RuleConditionKeys") &&
+        Object.hasOwn(chrome.declarativeNetRequest.RuleConditionKeys, "TOP_DOMAINS")) {
+        topDomains = [option.slice(4)];
+      } else if (option.startsWith("domain=")) {
+        const domains = option.slice(7).split("|");
+        if (initiatorDomains || excludedInitiatorDomains || domains.some((d) => !domain.test(d.replace(/^~/, "")))) {
+          supported = false;
+          break;
+        }
+        initiatorDomains = domains.filter((d) => !d.startsWith("~"));
+        excludedInitiatorDomains = domains.filter((d) => d.startsWith("~")).map((d) => d.slice(1));
+        if (!initiatorDomains.length) initiatorDomains = undefined;
+        if (!excludedInitiatorDomains.length) excludedInitiatorDomains = undefined;
+      } else if (Object.hasOwn(resourceTypes, option.replace(/^~/, ""))) {
+        (option.startsWith("~") ? excludedResource : resource).push(
+          resourceTypes[option.replace(/^~/, "")] as chrome.declarativeNetRequest.ResourceType,
+        );
+      } else {
+        supported = false;
+        break;
+      }
+    }
+    if (!supported) {
+      skip(result, "unsupported_option");
+      result.lineErrors.push({ line: raw, reason: "unsupported_option" });
+      continue;
+    }
+    if ((excludedResource.length && resource.length) ||
+        (allowAll && (resource.some((type) => type !== "sub_frame") || excludedResource.length))) {
+      skip(result, "conflicting_resource_options");
+      result.lineErrors.push({ line: raw, reason: "conflicting_resource_options" });
+      continue;
+    }
+    const condition: chrome.declarativeNetRequest.RuleCondition = {
+      urlFilter: regex ? undefined : urlFilter,
+      regexFilter: regex?.[2],
+      topDomains,
+      isUrlFilterCaseSensitive: matchCase || undefined,
+      domainType: thirdParty,
+      initiatorDomains,
+      excludedInitiatorDomains,
+      excludedResourceTypes: excludedResource.length ? [...new Set([...excludedResource, "main_frame" as chrome.declarativeNetRequest.ResourceType])] : undefined,
+      resourceTypes: allowAll ? resource.length ? ["main_frame", "sub_frame"] : ["main_frame"] : resource.length ? [...new Set(resource)] : undefined,
+    };
+    // Only simple anchored literals and wildcards; no captures, backreferences or repetitions.
+    if (regex && (!/^\^https?:\\\/\\\//.test(regex[2]) || regex[2].length > 256 ||
+        !/^(?:[a-zA-Z0-9_:/^$-]|\\[./?-]|\.\*)+$/.test(regex[2]))) {
+      skip(result, "unsupported_regex");
+      result.lineErrors.push({ line: raw, reason: "unsupported_regex" });
+      continue;
+    }
+    if (!allow && (options.includes("document") || options.includes("all"))) {
+      skip(result, "unsafe_page_block");
+      result.lineErrors.push({ line: raw, reason: "unsafe_page_block" });
+      continue;
+    }
+    if (!urlFilter || /[^\x20-\x7e]/.test(urlFilter)) {
+      skip(result, "non_ascii_filter");
+      result.lineErrors.push({ line: raw, reason: "non_ascii_filter" });
+      continue;
+    }
+    result.network.push({
+      id: nextId++,
+      priority: important ? 3 : allow ? 2 : 1,
+      action: { type: allowAll ? "allowAllRequests" : allow ? "allow" : "block" },
+      condition,
+    });
+  }
+  return result;
+}
+
+export function packNetworkRules(rules: NetworkRule[]): NetworkRule[] {
+  const groups = new Map<string, Set<string>>();
+  const packed: NetworkRule[] = [];
+  for (const rule of rules) {
+    const { urlFilter, ...condition } = rule.condition;
+    const host = urlFilter?.match(/^\|\|([a-z0-9.-]+)\^$/i)?.[1];
+    if (!host || !domain.test(host) || !host.includes(".") || condition.isUrlFilterCaseSensitive) {
+      packed.push(rule);
+      continue;
+    }
+    const key = JSON.stringify([rule.priority, rule.action, condition]);
+    const hosts = groups.get(key) ?? new Set<string>();
+    hosts.add(host.toLowerCase());
+    groups.set(key, hosts);
+  }
+  for (const [key, hosts] of groups) {
+    const [priority, action, condition] = JSON.parse(key);
+    const names = [...hosts].sort();
+    for (let i = 0; i < names.length; i += 500) {
+      packed.push({ id: 0, priority, action, condition: { ...condition, requestDomains: names.slice(i, i + 500) } });
+    }
+  }
+  return packed.map((rule, index) => ({ ...rule, id: index + 1 }));
+}
+
+export function cosmeticsForHost(rules: CosmeticRule[], hostname: string): string[] {
+  const applies = (rule: CosmeticRule) =>
+    (!rule.include.length || rule.include.some((domain) =>
+      hostname === domain || hostname.endsWith(`.${domain}`))) &&
+    !rule.exclude.some((domain) => hostname === domain || hostname.endsWith(`.${domain}`));
+  const applicable = rules.filter(applies);
+  const exceptions = new Set(applicable.filter((rule) => rule.exception).map((rule) => rule.selector));
+  return [...new Set(applicable.filter((rule) => !rule.exception && !exceptions.has(rule.selector))
+    .map((rule) => rule.selector))];
+}

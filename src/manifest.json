@@ -1,0 +1,37 @@
+{
+  "manifest_version": 3,
+  "name": "StanBlocksAds",
+  "version": "1.0.0",
+  "description": "Local-first ad and tracker filtering with a live element preview.",
+  "minimum_chrome_version": "120",
+  "permissions": [
+    "activeTab",
+    "declarativeNetRequest",
+    "storage",
+    "tabs",
+    "scripting",
+    "sidePanel"
+  ],
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Open StanBlocksAds"
+  },
+  "side_panel": {
+    "default_path": "panel.html"
+  },
+  "options_page": "options.html",
+  "declarative_net_request": {
+    "rule_resources": [
+      { "id": "ads", "enabled": false, "path": "rules/ads.json" },
+      { "id": "trackers", "enabled": false, "path": "rules/trackers.json" },
+      { "id": "cookies", "enabled": false, "path": "rules/cookies.json" }
+    ]
+  }
+}
