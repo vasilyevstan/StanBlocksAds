@@ -1,7 +1,38 @@
 import { describe, expect, it } from "vitest";
 import { convertFilters, cosmeticsForHost, packNetworkRules } from "../../src/shared/filters.js";
+import { compileList } from "../../src/background/subscriptions.js";
+import { subscriptionURL } from "../../src/shared/sources.js";
+import { countBlocks, numberRules } from "../../src/shared/stats.js";
 
 describe("filter conversion", () => {
+  it("counts repeated blocks by source and never counts an allow, pause or missing rule as a threat", () => {
+    const [allow, threat, other, tracker] = numberRules([
+      { id: "threats", network: convertFilters("@@||safe.test^\n||flagged.test^").network },
+      { id: "custom", network: convertFilters("||sample.test^").network },
+      { id: "trackers", network: convertFilters("||counter.test^").network },
+    ]);
+    const hit = (ruleId: number, rulesetId = "_dynamic") => ({ rule: { ruleId, rulesetId }, tabId: 9, timeStamp: 0 });
+    expect(countBlocks([hit(1, "ads"), hit(2, "ads"), hit(1), hit(allow.id), hit(threat.id), hit(threat.id),
+      hit(other.id), hit(tracker.id), hit(10, "missing")], [{ id: "ads", networkBuilt: 2, nonBlockIds: [2] }]))
+      .toEqual({ total: 5, ads: 1, trackers: 1, threats: 2, other: 1 });
+  });
+  it("preserves URL protocols and compound attribute selectors and anchors document exceptions", () => {
+    const rule = 'DIV[id="block1"][class="one two"]';
+    const parsed = convertFilters(`http://ads.test/files/\nnews.test##${rule}\n@@||safe.test/*^$document`);
+    expect(parsed.lineErrors).toEqual([]);
+    expect(parsed.network.map((r) => r.condition.urlFilter)).toEqual(["http://ads.test/files/", "||safe.test^"]);
+    expect(cosmeticsForHost(parsed.cosmetic, "news.test")).toEqual([rule]);
+  });
+
+  it("skips unsupported Chrome host wildcards and imports only narrow exceptions from advertising allowlists", () => {
+    const { data, skipped } = compileList("[Adblock Plus 3.1]\n||*/loader.js|\n||ad.test^\n@@||images.test^$image\n@@||safe.test^$document\n##.slot\nnews.test#@#.slot", "privacy");
+    expect(data.network.map((r) => r.action.type)).toEqual(["allow"]);
+    expect(data.cosmetic.map((r) => r.exception)).toEqual([true]);
+    expect(skipped).toBe(4);
+    expect(() => compileList("<html>Invalid</html>", "custom")).toThrow();
+    expect(() => subscriptionURL("http://lists.test/list")).toThrow();
+    expect(() => subscriptionURL("https://user@lists.test/list")).toThrow();
+  });
   it("groups hosts only under equal constraints and keeps exceptions separate", () => {
     const { network } = convertFilters("||a.test^$image\n||b.test^$image\n@@||b.test^$image\n||a.test^$script\n||a.test/path");
     const packed = packNetworkRules(network);

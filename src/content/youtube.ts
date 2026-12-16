@@ -1,4 +1,4 @@
-import { getSettings } from "../shared/settings.js";
+import { getSettings, siteExcluded } from "../shared/settings.js";
 import { youtubeEnabled } from "../shared/youtube.js";
 
 let style: HTMLStyleElement | undefined;
@@ -44,7 +44,8 @@ function start(): void {
 }
 
 function update() {
-  void getSettings().then((settings) => youtubeEnabled(settings, location.hostname) ? start() : stop())
+  void getSettings().then((settings) => youtubeEnabled(settings, location.hostname) &&
+    !siteExcluded(settings, new URL(location.href)) ? start() : stop())
     .catch((error: unknown) => console.error("Could not update YouTube filtering:", error));
 }
 update();

@@ -3,7 +3,7 @@ import { copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promis
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import { convertFilters, packNetworkRules } from "../src/shared/filters.ts";
+import { convertFilters, indexCosmetics, packNetworkRules, safeNetworkRules } from "../src/shared/filters.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const cache = join(root, "lists/cache");
@@ -34,16 +34,7 @@ let regexCount = 0;
 for (const [id, file, title, source] of definitions) {
   const text = await readFile(join(fixtures ? join(root, "test/fixtures") : cache, `${file}.txt`), "utf8");
   const conversion = convertFilters(text);
-  const uncertain = conversion.lineErrors.filter(({ line }) => line.startsWith("@@") &&
-    !/[$,](generichide|elemhide|popup|csp|redirect-rule|badfilter)(?:,|$|=)/.test(line))
-    .map(({ line }) => line.slice(2).split("$")[0].toLowerCase());
-  const safe = conversion.network.filter(({ action, condition }) => {
-    if (action.type !== "block" || !condition.urlFilter) return true;
-    const pattern = condition.urlFilter.toLowerCase().replace(/[|^*]/g, "");
-    const host = pattern.split("/")[0];
-    return !uncertain.some((exception) => exception.includes(pattern) ||
-      (host && exception.startsWith(`||${host}`)));
-  });
+  const safe = safeNetworkRules(conversion);
   const selected = packNetworkRules(safe);
   if (!selected.length && (id !== "cookies" || !conversion.cosmetic.length)) {
     throw new Error(`${title}: no usable filters`);
@@ -65,6 +56,7 @@ for (const [id, file, title, source] of definitions) {
     id, title, source: fixtures ? `test/fixtures/${file}.txt` : source,
     sha256: hash(text), sourceLines: text.split(/\r?\n/).length,
     networkParsed: conversion.network.length, networkBuilt: selected.length,
+    nonBlockIds: selected.filter((rule) => rule.action.type !== "block").map((rule) => rule.id),
     networkCovered: safe.length, withheldForExceptions: conversion.network.length - safe.length,
     cosmeticsParsed: conversion.cosmetic.length, skipped: conversion.skipped,
   });
@@ -75,16 +67,15 @@ cosmeticRules = [...new Map(cosmeticRules.map((rule) =>
   [`${rule.list}\0${rule.selector}\0${rule.include.join(",")}\0${rule.exclude.join(",")}\0${rule.exception}`, rule],
 )).values()];
 
-const index = Object.create(null);
-for (const rule of cosmeticRules) {
-  const token = !/[,\\]/.test(rule.selector) && rule.selector.match(/^(?:[\w-]+)?([.#][\w-]+)(?=$|[ .#:[>~+])/);
-  const keys = rule.include.length ? rule.include.map((h) => `@${h}`) : [!rule.exception && token?.[1] || "*"];
-  for (const key of keys) (index[key] ??= []).push(rule);
-}
+const index = indexCosmetics(cosmeticRules);
 await writeFile(join(stage, "rules/cosmetics.json"), JSON.stringify(index));
 
 const manifest = JSON.parse(await readFile(join(root, "src/manifest.json"), "utf8"));
 manifest.declarative_net_request.rule_resources = ruleResources;
+await mkdir(join(stage, "icons"));
+for (const file of new Set([...Object.values(manifest.icons), ...Object.values(manifest.action.default_icon)])) {
+  await copyFile(join(root, "src", file), join(stage, file));
+}
 await writeFile(join(stage, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
 await writeFile(join(stage, "report.json"), JSON.stringify({
   generatedAt: new Date().toISOString(),
@@ -96,7 +87,7 @@ await writeFile(join(stage, "report.json"), JSON.stringify({
 }, null, 2) + "\n");
 await copyFile(join(root, "CREDITS"), join(stage, "CREDITS"));
 await copyFile(join(root, "LICENSE"), join(stage, "LICENSE"));
-for (const file of ["panel.html", "options.html", "ui.css"]) {
+for (const file of ["panel.html", "options.html", "devtools.html", "ui.css"]) {
   await copyFile(join(root, "src", file), join(stage, file));
 }
 const entries = {
@@ -118,7 +109,7 @@ await build({
 });
 await build({
   entryPoints: {
-    panel: entries.panel, options: entries.options,
+    panel: entries.panel, options: entries.options, devtools: join(root, "src/ui/devtools.ts"),
     picker: entries.picker, cosmetic: entries.cosmetic, youtube: entries.youtube,
   },
   bundle: true,

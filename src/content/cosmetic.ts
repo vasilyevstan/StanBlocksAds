@@ -1,4 +1,4 @@
-import { getSettings } from "../shared/settings.js";
+import { getSettings, siteExcluded } from "../shared/settings.js";
 
 function restoreScroll(): boolean {
   const root = [document.documentElement, document.body];
@@ -17,8 +17,13 @@ function restoreScroll(): boolean {
 
 async function start() {
   const settings = await getSettings();
-  if (!settings.features.cosmetic || settings.pausedSites.some((site) =>
-    location.hostname === site || location.hostname.endsWith(`.${site}`))) return;
+  if (!settings.features.cosmetic || siteExcluded(settings, new URL(location.href))) return;
+  if (settings.controls.contextMenu) {
+    const world = globalThis as typeof globalThis & { __sbaTarget?: WeakRef<Element> };
+    document.addEventListener("contextmenu", (event) => {
+      if (event.isTrusted && event.target instanceof Element) world.__sbaTarget = new WeakRef(event.target);
+    }, true);
+  }
   const seen = new Set<string>();
   const pending = new Set<string>();
   let checkScroll = settings.lists.cookies;

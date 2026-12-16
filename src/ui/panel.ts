@@ -1,5 +1,5 @@
-import { getSettings, saveSettings } from "../shared/settings.js";
-import { convertFilters } from "../shared/filters.js";
+import { domainMatches, getSettings, saveSettings, siteExcluded } from "../shared/settings.js";
+import { countBlocks } from "../shared/stats.js";
 import { validUserSelector } from "./selectors.js";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -69,6 +69,38 @@ async function validateDraft(): Promise<void> {
   }
 }
 
+async function showBlocked(id: number) {
+  $("blocked").hidden = false;
+  $("refresh-count").setAttribute("disabled", "");
+  try {
+    const [matches, report, settings] = await Promise.all([
+      chrome.declarativeNetRequest.getMatchedRules({ tabId: id }),
+      fetch("report.json").then((response) => response.json()),
+      getSettings(),
+    ]);
+    const count = countBlocks(matches.rulesMatchedInfo, report.lists);
+    const threatsOn = settings.subscriptions.some((s) => s.id === "threats");
+    const threats = threatsOn || count.threats ? String(count.threats) : "Off";
+    $("total").textContent = `${count.total} blocked in this tab`;
+    $("ads-count").textContent = String(count.ads);
+    $("trackers-count").textContent = String(count.trackers);
+    $("threats-count").textContent = threats;
+    $("threats-count").toggleAttribute("data-hit", count.threats > 0);
+    $("other-count").textContent = String(count.other);
+    $("breakdown").hidden = false;
+    $("count-note").textContent = `Network matches by list, not hidden elements. ${threatsOn
+      ? "Threat matches are not confirmed infections." : "Enable HaGeZi in Filter lists for potential threats."}`;
+    await chrome.action.setTitle({ tabId: id, title: `StanBlocksAds · ${count.total} blocked at last check\nAds: ${count.ads} · Trackers: ${count.trackers} · Potential threats: ${threats} · Other: ${count.other}` });
+  } catch {
+    $("breakdown").hidden = true;
+    $("total").textContent = "Counts unavailable";
+    $("count-note").textContent = "Open from the Chrome toolbar on a web page or retry later.";
+  } finally {
+    $("refresh-count").removeAttribute("disabled");
+  }
+}
+$("refresh-count").onclick = () => void showBlocked(tabId);
+
 async function start(): Promise<void> {
   try {
     const tab = await activeTab();
@@ -77,15 +109,21 @@ async function start(): Promise<void> {
     $("site").textContent = hostname;
     const state = await chrome.runtime.sendMessage({ type: "GET_STATE" });
     if (state.error) throw new Error(state.error);
-    paused = state.settings.pausedSites.some((s: string) => hostname === s || hostname.endsWith(`.${s}`));
+    const manual = state.settings.pausedSites.some((s: string) => domainMatches(hostname, s));
+    paused = siteExcluded(state.settings, new URL(tab.url!));
+    if (state.settings.controls.panelCount) void showBlocked(tabId);
+    $("pause-site").toggleAttribute("disabled", paused && !manual);
     $("pause-site").textContent = paused ? "Resume this site" : "Pause this site";
     $("pause-site").setAttribute("aria-pressed", String(paused));
-    $("health").textContent = `Lists active: ${state.enabled.join(", ") || "none"}.${state.health?.unavailable?.length ? ` Not enabled: ${state.health.unavailable.join(", ")} (rule capacity).` : ""} Settings are local.`;
+    $("health").textContent = `Base: ${state.settings.preset}. Lists active: ${state.enabled.join(", ") || "none"}.${state.listError ? " Check filter updates in Settings." : ""}`;
     $("pick").toggleAttribute("disabled", paused);
     $("test-network").toggleAttribute("disabled", paused || !chrome.declarativeNetRequest.RuleConditionKeys?.TOP_DOMAINS);
-    if (paused) return showStatus("Resume this site before previewing filters.");
+    if (paused) return showStatus(manual ? "Resume this site before previewing filters." : "This page is excluded. Edit your rules in Settings.");
     editor?.disconnect();
     editor = chrome.runtime.connect({ name: `editor:${tabId}` });
+    editor.onMessage.addListener((message) => {
+      if (message.type === "PICK_CONTEXT") void pick(message);
+    });
     const preview = state.preview;
     if (preview?.status === "complete" && preview.tabId === tabId && preview.site === hostname) {
       networkCandidate = preview;
@@ -101,15 +139,18 @@ async function start(): Promise<void> {
   }
 }
 
-$("pick").addEventListener("click", async () => {
+async function pick(context?: { type: string; frame: boolean }) {
   try {
+    if (paused) return;
     await chrome.scripting.executeScript({ target: { tabId }, files: ["picker.js"] });
-    await sendToPage({ type: "START_PICKER" });
+    const result = await chrome.tabs.sendMessage(tabId, context ?? { type: "START_PICKER" });
+    if (result?.selected) return;
     showStatus("Click an item on the page, or press Escape to cancel.");
   } catch (error) {
     showStatus(`Picker unavailable: ${String(error)}`, true);
   }
-});
+}
+$("pick").addEventListener("click", () => void pick());
 $("stop-pick").addEventListener("click", async () => {
   selectorInput.value = "";
   await validateDraft();
@@ -258,19 +299,7 @@ $("save-network").addEventListener("click", async () => {
     const old = await getSettings();
     if (old.customFilters.split(/\r?\n/).includes(rule)) throw new Error("This network rule is already saved.");
     const filters = `${old.customFilters}${old.customFilters ? "\n" : ""}${rule}`;
-    const conversion = convertFilters(filters, 100000);
-    if (conversion.lineErrors.length) throw new Error("The generated rule did not pass validation.");
-    const oldRules = convertFilters(old.customFilters, 100000).network;
-    await chrome.declarativeNetRequest.updateDynamicRules({
-      removeRuleIds: oldRules.map((item) => item.id),
-      addRules: conversion.network,
-    });
-    try {
-      await saveSettings({ ...old, customFilters: filters });
-    } catch (error) {
-      await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: conversion.network.map((r) => r.id), addRules: oldRules });
-      throw error;
-    }
+    await saveSettings({ ...old, customFilters: filters });
     previous = { kind: "network", before: old.customFilters, after: filters };
     $("undo").removeAttribute("disabled");
     await chrome.runtime.sendMessage({ type: "CANCEL_NETWORK_PREVIEW", tabId });
@@ -297,6 +326,6 @@ if (!new URLSearchParams(location.search).has("tabId")) {
   });
 }
 chrome.tabs.onUpdated.addListener((id, change) => {
-  if (id === tabId && change.url && new URL(change.url).hostname !== hostname) location.reload();
+  if (id === tabId && change.url) location.reload();
 });
 void start();
