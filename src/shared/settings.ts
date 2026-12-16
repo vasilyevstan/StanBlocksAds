@@ -12,16 +12,18 @@ export interface Settings {
   features: { cosmetic: boolean; youtube: boolean };
   pausedSites: string[];
   customCosmetic: CustomCosmetic[];
+  importedCosmetic: CustomCosmetic[];
   customFilters: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
   setupComplete: false,
   preset: "balanced",
-  lists: { ads: true, trackers: true, cookies: true },
+  lists: { ads: true, trackers: true, cookies: false },
   features: { cosmetic: true, youtube: false },
   pausedSites: [],
   customCosmetic: [],
+  importedCosmetic: [],
   customFilters: "",
 };
 

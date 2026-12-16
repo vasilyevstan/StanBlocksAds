@@ -1,7 +1,29 @@
 import { describe, expect, it } from "vitest";
-import { convertFilters, cosmeticsForHost } from "../../src/shared/filters.js";
+import { convertFilters, cosmeticsForHost, packNetworkRules } from "../../src/shared/filters.js";
 
 describe("filter conversion", () => {
+  it("groups hosts only under equal constraints and keeps exceptions separate", () => {
+    const { network } = convertFilters("||a.test^$image\n||b.test^$image\n@@||b.test^$image\n||a.test^$script\n||a.test/path");
+    const packed = packNetworkRules(network);
+    expect(packed).toHaveLength(4);
+    expect(packed.find((rule) => rule.condition.requestDomains?.length === 2)).toMatchObject({
+      action: { type: "block" }, condition: { resourceTypes: ["image"], requestDomains: ["a.test", "b.test"] },
+    });
+    expect(packed.find((rule) => rule.action.type === "allow")?.condition.requestDomains).toEqual(["b.test"]);
+    expect(packed.map((r) => r.id)).toEqual([1, 2, 3, 4]);
+  });
+
+  it("retains exclusions, skips duplicates and accepts only simple anchored regexes", () => {
+    const result = convertFilters(String.raw`~news.test##.box
+||a.test^
+||a.test^
+/^https:\/\/ad\.test\/.*$/$image
+/^(?!bad)/`);
+    expect(cosmeticsForHost(result.cosmetic, "news.test")).toEqual([]);
+    expect(cosmeticsForHost(result.cosmetic, "else.test")).toEqual([".box"]);
+    expect(result.network[1].condition.regexFilter).toBe(String.raw`^https:\/\/ad\.test\/.*$`);
+    expect(result.skipped).toEqual({ duplicate: 1, unsupported_regex: 1 });
+  });
   it("translates common network filters and retains conditions", () => {
     const result = convertFilters([
       "||ads.example^$script,third-party,domain=news.example|~safe.news.example",

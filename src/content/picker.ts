@@ -1,7 +1,9 @@
 import "./editor-bridge.js";
+import { validUserSelector } from "../ui/selectors.js";
 
 let active = false;
 let draftStyle: HTMLStyleElement | undefined;
+let savedStyle: HTMLStyleElement | undefined;
 let hovered: Element | undefined;
 
 function selectorFor(element: Element): string {
@@ -9,10 +11,10 @@ function selectorFor(element: Element): string {
   const classes = [...element.classList].filter((c) => !/\d{4,}/.test(c)).slice(0, 2);
   const piece = `${element.tagName.toLowerCase()}${classes.map((c) => `.${CSS.escape(c)}`).join("")}`;
   const parent = element.parentElement;
-  if (!parent || parent === document.body) return piece;
+  if (!parent) return piece;
   const siblings = [...parent.children].filter((s) => s.matches(piece));
   const sameTypeIndex = [...parent.children].filter((s) => s.tagName === element.tagName).indexOf(element) + 1;
-  return `${selectorFor(parent)} > ${piece}${siblings.length > 1 ? `:nth-of-type(${sameTypeIndex})` : ""}`;
+  return `${parent === document.body ? "" : `${selectorFor(parent)} > `}${piece}${siblings.length > 1 ? `:nth-of-type(${sameTypeIndex})` : ""}`;
 }
 
 function onMove(event: MouseEvent): void {
@@ -35,11 +37,20 @@ function onClick(event: MouseEvent): void {
   if (!(target instanceof Element) || target.closest("#stanblocksads-overlay")) return;
   event.preventDefault();
   event.stopImmediatePropagation();
+  select(target);
+}
+
+function select(target: Element) {
   const selector = selectorFor(target);
+  const source = target instanceof HTMLImageElement ? target.currentSrc :
+    target instanceof HTMLIFrameElement ? target.src : "";
+  const url = /^https?:\/\//.test(source) ? new URL(source) : undefined;
   chrome.runtime.sendMessage({
     type: "PICKED_ELEMENT",
     tabId: -1,
     selector,
+    resource: url ? { hostname: url.hostname, path: url.port ? "" : url.pathname,
+      resourceType: target instanceof HTMLImageElement ? "image" : "subdocument" } : undefined,
     count: document.querySelectorAll(selector).length,
   });
   stopPicker();
@@ -57,19 +68,17 @@ function stopPicker(): void {
 
 function onKey(event: KeyboardEvent): void {
   if (event.key === "Escape") stopPicker();
-  if (event.key === "Tab" && document.activeElement instanceof Element) hovered = document.activeElement;
   if (event.key === "Enter" && hovered) {
-    const selector = selectorFor(hovered);
-    chrome.runtime.sendMessage({ type: "PICKED_ELEMENT", tabId: -1, selector,
-      count: document.querySelectorAll(selector).length });
-    stopPicker();
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    select(hovered);
   }
 }
 
 function setDraft(selector: string | null, enabled: boolean): number {
   draftStyle?.remove();
   draftStyle = undefined;
-  if (!selector) return 0;
+  if (!selector || !validUserSelector(selector)) return 0;
   const style = document.createElement("style");
   style.textContent = enabled
     ? `${selector} { display: none !important; }`
@@ -93,7 +102,16 @@ if (!singleton.__sbaPickerInstalled) {
   singleton.__sbaPickerInstalled = true;
   chrome.runtime.onMessage.addListener((message) => {
     if (message.type === "START_PICKER") startPicker();
-    if (message.type === "STOP_PICKER") stopPicker();
+    if (message.type === "STOP_PICKER") {
+      stopPicker();
+      setDraft(null, false);
+    }
+    if (message.type === "COMMIT_COSMETIC") {
+      setDraft(message.selector, true);
+      savedStyle = draftStyle;
+      draftStyle = undefined;
+    }
+    if (message.type === "UNDO_COSMETIC") savedStyle?.remove();
     if (message.type === "PREVIEW_COSMETIC") {
       try {
         const count = setDraft(message.selector ?? null, Boolean(message.enabled));

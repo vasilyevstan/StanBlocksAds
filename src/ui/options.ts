@@ -4,8 +4,8 @@ import { getSettings, saveSettings, type Preset } from "../shared/settings.js";
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const presets: { id: Preset; title: string; detail: string }[] = [
   { id: "conservative", title: "Conservative", detail: "Ads only, with no automatic page changes." },
-  { id: "balanced", title: "Balanced", detail: "Standard ad and tracker lists plus tested page cleanup." },
-  { id: "strict", title: "Strict", detail: "Broader filtering; some sites may need an exception." },
+  { id: "balanced", title: "Balanced", detail: "Ads, trackers and page cleanup." },
+  { id: "strict", title: "Strict", detail: "Balanced plus cookie banners and YouTube cleanup. Some sites may need an exception." },
 ];
 let settings: Awaited<ReturnType<typeof getSettings>>;
 
@@ -25,7 +25,7 @@ function render(): void {
   ($("rules") as HTMLTextAreaElement).value = settings.customFilters;
   const savedRules = $("saved-rules");
   savedRules.replaceChildren();
-  settings.customCosmetic.forEach((rule, index) => {
+  settings.customCosmetic.forEach((rule) => {
     const row = document.createElement("div");
     row.className = "row";
     const description = document.createElement("span");
@@ -35,7 +35,9 @@ function render(): void {
     remove.textContent = "Remove";
     remove.setAttribute("aria-label", `Remove ${rule.selector} on ${rule.hostname}`);
     remove.addEventListener("click", async () => {
-      settings = { ...settings, customCosmetic: settings.customCosmetic.filter((_, i) => i !== index) };
+      const current = await getSettings();
+      settings = { ...current, customCosmetic: current.customCosmetic.filter((r) =>
+        r.hostname !== rule.hostname || r.selector !== rule.selector) };
       await saveSettings(settings);
       render();
     });
@@ -50,7 +52,7 @@ function render(): void {
         ? { ads: true, trackers: false, cookies: false, cosmetic: false, youtube: false }
         : selected === "strict"
           ? { ads: true, trackers: true, cookies: true, cosmetic: true, youtube: true }
-          : { ads: true, trackers: true, cookies: true, cosmetic: true, youtube: false };
+          : { ads: true, trackers: true, cookies: false, cosmetic: true, youtube: false };
       settings = {
         ...settings, preset: selected,
         lists: { ads: defaults.ads, trackers: defaults.trackers, cookies: defaults.cookies },
@@ -107,6 +109,8 @@ $("save").addEventListener("click", async () => {
         if (toggle) toggle.checked = false;
       }
     }
+    const current = await getSettings();
+    settings = { ...current, setupComplete: true, lists: settings.lists, features: settings.features, preset: settings.preset };
     await saveSettings(settings);
     const status = $("status");
     status.textContent = settings.features.cosmetic
@@ -127,19 +131,19 @@ $("preview-rules").addEventListener("click", () => {
 
 $("save-rules").addEventListener("click", async () => {
   const conversion = convertFilters(($("rules") as HTMLTextAreaElement).value, 100000);
-  if (Object.keys(conversion.skipped).length) {
+  if (conversion.lineErrors.length) {
     $("rule-status").textContent = `Rules not saved. Correct unsupported lines: ${conversion.lineErrors.slice(0, 5).map((error) => `${error.reason}: ${error.line}`).join(" | ")}`;
     $("rule-status").classList.add("error");
     return;
   }
-  if (conversion.network.length > 30000) {
-    $("rule-status").textContent = "Custom rules exceed Chrome's 30,000 dynamic rule limit.";
+  const old = await getSettings();
+  if (conversion.network.length + old.pausedSites.length > 30000 || conversion.network.filter((r) => r.condition.regexFilter).length > 1000) {
+    $("rule-status").textContent = "Rules exceed Chrome's limit of 30,000 dynamic rules or 1,000 regexes.";
     $("rule-status").classList.add("error");
     return;
   }
-  const old = await getSettings();
-  if (conversion.cosmetic.some((rule) => !rule.include.length || rule.exception)) {
-    $("rule-status").textContent = "Generic cosmetic rules and cosmetic exceptions need a page selection. Use the visual picker instead.";
+  if (conversion.cosmetic.some((rule) => !rule.include.length || rule.exception || rule.exclude.length)) {
+    $("rule-status").textContent = "Use explicit hostnames for imported cosmetic filters. Exceptions and exclusions are not supported in imports.";
     $("rule-status").classList.add("error");
     return;
   }
@@ -158,7 +162,7 @@ $("save-rules").addEventListener("click", async () => {
       removeRuleIds: oldNetwork.map((rule) => rule.id),
       addRules: conversion.network,
     });
-    settings = { ...old, customFilters: ($("rules") as HTMLTextAreaElement).value, customCosmetic: newCosmetic };
+    settings = { ...old, customFilters: ($("rules") as HTMLTextAreaElement).value, importedCosmetic: newCosmetic };
     await saveSettings(settings);
     $("rule-status").textContent = `${conversion.network.length + newCosmetic.length} rules saved locally.`;
     $("rule-status").classList.remove("error");
@@ -173,3 +177,8 @@ $("save-rules").addEventListener("click", async () => {
 });
 
 void getSettings().then((value) => { settings = value; render(); });
+void fetch("CREDITS").then((response) => {
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.text();
+}).then((text) => { $("credits").textContent = text; })
+  .catch((error: unknown) => { $("credits").textContent = `Could not load credits: ${String(error)}`; });

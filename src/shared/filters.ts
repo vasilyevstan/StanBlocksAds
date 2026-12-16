@@ -18,15 +18,16 @@ export interface Conversion {
 const resourceTypes: Record<string, string> = {
   script: "script", image: "image", stylesheet: "stylesheet",
   xmlhttprequest: "xmlhttprequest", subdocument: "sub_frame",
-  media: "media", font: "font", websocket: "websocket", ping: "ping", other: "other",
+  media: "media", font: "font", websocket: "websocket", ping: "ping", other: "other", object: "object",
 };
+const domain = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 
 function skip(result: Conversion, reason: string): void {
   result.skipped[reason] = (result.skipped[reason] ?? 0) + 1;
 }
 
 function validSelector(selector: string): boolean {
-  if (!selector || selector.length > 1000 || /[{};@]/.test(selector)) return false;
+  if (!selector || selector.length > 1000 || /[{};@]|\/\*|^\+js\(|^(\*|body|html|:root)$/i.test(selector)) return false;
   if (typeof document === "undefined") return !/url\s*\(|:has-text|:-abp-|:xpath/i.test(selector);
   try {
     document.createDocumentFragment().querySelector(selector);
@@ -39,29 +40,37 @@ function validSelector(selector: string): boolean {
 export function convertFilters(text: string, startId = 1): Conversion {
   const result: Conversion = { network: [], cosmetic: [], skipped: {}, lineErrors: [] };
   let nextId = startId;
-  for (const raw of text.split(/\r?\n/)) {
+  const lines = text.split(/\r?\n/);
+  const disabled = new Set(lines.filter((line) => /[$,]badfilter(?:,|$)/.test(line))
+    .map((line) => line.trim().replace(/([$,])badfilter,/, "$1").replace(/[$,]badfilter$/, "")));
+  const seen = new Set<string>();
+  for (const raw of lines) {
     const line = raw.trim();
     if (!line || line.startsWith("!") || line.startsWith("[Adblock")) continue;
+    if (disabled.has(line)) { skip(result, "disabled"); continue; }
+    if (seen.has(line)) { skip(result, "duplicate"); continue; }
+    seen.add(line);
     const exception = line.match(/^([^#]*)#@#(.+)$/);
     const cosmetic = line.match(/^([^#]*)##(.+)$/);
     if (exception || cosmetic) {
       const hosts = (exception?.[1] ?? cosmetic?.[1] ?? "").split(",").filter(Boolean);
       const selector = (exception?.[2] ?? cosmetic?.[2] ?? "").trim();
-      if (!validSelector(selector) || /:has\(|:has-text|:-abp-|:xpath/.test(selector)) {
+      if (!validSelector(selector) || /:has\(|:has-text|:-abp-|:xpath/.test(selector) ||
+          hosts.some((h) => !domain.test(h.replace(/^~/, "")))) {
         skip(result, "unsupported_cosmetic");
         result.lineErrors.push({ line: raw, reason: "unsupported_cosmetic" });
         continue;
       }
       result.cosmetic.push({
         selector,
-        include: hosts,
-        exclude: [],
+        include: hosts.filter((host) => !host.startsWith("~")),
+        exclude: hosts.filter((host) => host.startsWith("~")).map((host) => host.slice(1)),
         exception: Boolean(exception),
       });
       continue;
     }
 
-    if (line.startsWith("#")) {
+    if (line.startsWith("#") || /#(?:\?#|\$#|%#|\^|@)/.test(line)) {
       skip(result, "unsupported_cosmetic");
       result.lineErrors.push({ line: raw, reason: "unsupported_cosmetic" });
       continue;
@@ -71,14 +80,15 @@ export function convertFilters(text: string, startId = 1): Conversion {
       result.lineErrors.push({ line: raw, reason: "unsupported_modifier" });
       continue;
     }
-    const [pattern, ...optionParts] = line.split("$");
+    const regex = line.match(/^(@@)?\/((?:\\.|[^/])+)\/(?:\$(.*))?$/);
+    const [pattern, ...optionParts] = regex ? [line, regex[3] ?? ""] : line.split("$");
     let urlFilter = pattern;
     if (!urlFilter) {
       skip(result, "empty_pattern");
       result.lineErrors.push({ line: raw, reason: "empty_pattern" });
       continue;
     }
-    let options = optionParts.join("$").split(",").map((value) => value.trim()).filter(Boolean);
+    const options = optionParts.join("$").split(",").map((value) => value.trim()).filter(Boolean);
     const allow = urlFilter.startsWith("@@");
     if (allow) urlFilter = urlFilter.slice(2);
     const resource: chrome.declarativeNetRequest.ResourceType[] = [];
@@ -86,6 +96,7 @@ export function convertFilters(text: string, startId = 1): Conversion {
     let thirdParty: chrome.declarativeNetRequest.DomainType | undefined;
     let initiatorDomains: string[] | undefined;
     let excludedInitiatorDomains: string[] | undefined;
+    let topDomains: string[] | undefined;
     let matchCase = false;
     let important = false;
     let allowAll = false;
@@ -96,13 +107,21 @@ export function convertFilters(text: string, startId = 1): Conversion {
       else if (option === "match-case") matchCase = true;
       else if (option === "important") important = true;
       else if (option === "document" && allow) allowAll = true;
-      else if (option.startsWith("domain=")) {
+      else if (option.startsWith("top=") && domain.test(option.slice(4)) && !topDomains &&
+        typeof chrome !== "undefined" && Object.hasOwn(chrome.declarativeNetRequest, "RuleConditionKeys") &&
+        Object.hasOwn(chrome.declarativeNetRequest.RuleConditionKeys, "TOP_DOMAINS")) {
+        topDomains = [option.slice(4)];
+      } else if (option.startsWith("domain=")) {
         const domains = option.slice(7).split("|");
+        if (initiatorDomains || excludedInitiatorDomains || domains.some((d) => !domain.test(d.replace(/^~/, "")))) {
+          supported = false;
+          break;
+        }
         initiatorDomains = domains.filter((d) => !d.startsWith("~"));
         excludedInitiatorDomains = domains.filter((d) => d.startsWith("~")).map((d) => d.slice(1));
         if (!initiatorDomains.length) initiatorDomains = undefined;
         if (!excludedInitiatorDomains.length) excludedInitiatorDomains = undefined;
-      } else if (resourceTypes[option.replace(/^~/, "")]) {
+      } else if (Object.hasOwn(resourceTypes, option.replace(/^~/, ""))) {
         (option.startsWith("~") ? excludedResource : resource).push(
           resourceTypes[option.replace(/^~/, "")] as chrome.declarativeNetRequest.ResourceType,
         );
@@ -116,22 +135,26 @@ export function convertFilters(text: string, startId = 1): Conversion {
       result.lineErrors.push({ line: raw, reason: "unsupported_option" });
       continue;
     }
-    if (excludedResource.length && resource.length) {
+    if ((excludedResource.length && resource.length) ||
+        (allowAll && (resource.some((type) => type !== "sub_frame") || excludedResource.length))) {
       skip(result, "conflicting_resource_options");
       result.lineErrors.push({ line: raw, reason: "conflicting_resource_options" });
       continue;
     }
     const condition: chrome.declarativeNetRequest.RuleCondition = {
-      urlFilter: urlFilter.startsWith("/") && urlFilter.endsWith("/")
-        ? undefined : urlFilter,
+      urlFilter: regex ? undefined : urlFilter,
+      regexFilter: regex?.[2],
+      topDomains,
       isUrlFilterCaseSensitive: matchCase || undefined,
       domainType: thirdParty,
       initiatorDomains,
       excludedInitiatorDomains,
-      excludedResourceTypes: excludedResource.length ? excludedResource : undefined,
-      resourceTypes: allowAll ? ["main_frame"] : resource.length ? resource : undefined,
+      excludedResourceTypes: excludedResource.length ? [...new Set([...excludedResource, "main_frame" as chrome.declarativeNetRequest.ResourceType])] : undefined,
+      resourceTypes: allowAll ? resource.length ? ["main_frame", "sub_frame"] : ["main_frame"] : resource.length ? [...new Set(resource)] : undefined,
     };
-    if (!condition.urlFilter) {
+    // Only simple anchored literals and wildcards; no captures, backreferences or repetitions.
+    if (regex && (!/^\^https?:\\\/\\\//.test(regex[2]) || regex[2].length > 256 ||
+        !/^(?:[a-zA-Z0-9_:/^$-]|\\[./?-]|\.\*)+$/.test(regex[2]))) {
       skip(result, "unsupported_regex");
       result.lineErrors.push({ line: raw, reason: "unsupported_regex" });
       continue;
@@ -141,7 +164,7 @@ export function convertFilters(text: string, startId = 1): Conversion {
       result.lineErrors.push({ line: raw, reason: "unsafe_page_block" });
       continue;
     }
-    if ([...condition.urlFilter].some((character) => (character.codePointAt(0) ?? 0) > 0x7f)) {
+    if (!urlFilter || /[^\x20-\x7e]/.test(urlFilter)) {
       skip(result, "non_ascii_filter");
       result.lineErrors.push({ line: raw, reason: "non_ascii_filter" });
       continue;
@@ -154,6 +177,31 @@ export function convertFilters(text: string, startId = 1): Conversion {
     });
   }
   return result;
+}
+
+export function packNetworkRules(rules: NetworkRule[]): NetworkRule[] {
+  const groups = new Map<string, Set<string>>();
+  const packed: NetworkRule[] = [];
+  for (const rule of rules) {
+    const { urlFilter, ...condition } = rule.condition;
+    const host = urlFilter?.match(/^\|\|([a-z0-9.-]+)\^$/i)?.[1];
+    if (!host || !domain.test(host) || !host.includes(".") || condition.isUrlFilterCaseSensitive) {
+      packed.push(rule);
+      continue;
+    }
+    const key = JSON.stringify([rule.priority, rule.action, condition]);
+    const hosts = groups.get(key) ?? new Set<string>();
+    hosts.add(host.toLowerCase());
+    groups.set(key, hosts);
+  }
+  for (const [key, hosts] of groups) {
+    const [priority, action, condition] = JSON.parse(key);
+    const names = [...hosts].sort();
+    for (let i = 0; i < names.length; i += 500) {
+      packed.push({ id: 0, priority, action, condition: { ...condition, requestDomains: names.slice(i, i + 500) } });
+    }
+  }
+  return packed.map((rule, index) => ({ ...rule, id: index + 1 }));
 }
 
 export function cosmeticsForHost(rules: CosmeticRule[], hostname: string): string[] {

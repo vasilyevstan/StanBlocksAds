@@ -5,13 +5,18 @@ import { validUserSelector } from "./selectors.js";
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const selectorInput = $("selector") as HTMLInputElement;
 const hostnameInput = $("hostname") as HTMLInputElement;
+const pathInput = $("path") as HTMLInputElement;
+const typeInput = $("resource-type") as HTMLSelectElement;
+let editor: chrome.runtime.Port | undefined;
+let paused = false;
 let tabId = -1;
 let hostname = "";
 let matching = 0;
 let previewing = false;
-let previous: Awaited<ReturnType<typeof getSettings>> | undefined;
+let previous: { kind: "cosmetic"; selector: string } |
+  { kind: "network"; before: string; after: string } | undefined;
 let networkCandidate: {
-  hostname: string; site: string; tabId: number; resourceType: string;
+  hostname: string; site: string; tabId: number; resourceType: string; path: string; filter: string;
 } | undefined;
 
 async function activeTab(): Promise<chrome.tabs.Tab> {
@@ -38,6 +43,7 @@ function showStatus(text: string, error = false): void {
 async function validateDraft(): Promise<void> {
   const selector = selectorInput.value.trim();
   previewing = false;
+  $("before-after").textContent = "Preview hidden";
   $("before-after").setAttribute("aria-pressed", "false");
   if (!selector) {
     matching = 0;
@@ -55,6 +61,7 @@ async function validateDraft(): Promise<void> {
     $("save-cosmetic").toggleAttribute("disabled", matching === 0);
     showStatus(matching > 50 ? "Broad match: review every highlighted item before saving." : "");
   } catch (error) {
+    await sendToPage({ type: "STOP_PICKER" }).catch(() => undefined);
     matching = 0;
     $("matches").textContent = "Invalid selector";
     $("save-cosmetic").setAttribute("disabled", "");
@@ -70,20 +77,24 @@ async function start(): Promise<void> {
     $("site").textContent = hostname;
     const state = await chrome.runtime.sendMessage({ type: "GET_STATE" });
     if (state.error) throw new Error(state.error);
-    const paused = state.settings.pausedSites.includes(hostname);
+    paused = state.settings.pausedSites.some((s: string) => hostname === s || hostname.endsWith(`.${s}`));
     $("pause-site").textContent = paused ? "Resume this site" : "Pause this site";
     $("pause-site").setAttribute("aria-pressed", String(paused));
     $("health").textContent = `Lists active: ${state.enabled.join(", ") || "none"}.${state.health?.unavailable?.length ? ` Not enabled: ${state.health.unavailable.join(", ")} (rule capacity).` : ""} Settings are local.`;
-    const preview = state.preview as {
-      hostname: string; site: string; tabId: number; resourceType: string; status: string;
-    } | undefined;
+    $("pick").toggleAttribute("disabled", paused);
+    $("test-network").toggleAttribute("disabled", paused || !chrome.declarativeNetRequest.RuleConditionKeys?.TOP_DOMAINS);
+    if (paused) return showStatus("Resume this site before previewing filters.");
+    editor?.disconnect();
+    editor = chrome.runtime.connect({ name: `editor:${tabId}` });
+    const preview = state.preview;
     if (preview?.status === "complete" && preview.tabId === tabId && preview.site === hostname) {
-      networkCandidate = { hostname: preview.hostname, site: preview.site, tabId, resourceType: preview.resourceType };
+      networkCandidate = preview;
       hostnameInput.value = preview.hostname;
-      ($("resource-type") as HTMLSelectElement).value = preview.resourceType;
+      pathInput.value = preview.path;
+      typeInput.value = preview.resourceType;
       $("save-network").removeAttribute("disabled");
     }
-    await chrome.scripting.executeScript({ target: { tabId }, files: ["picker.js"] });
+    if (!chrome.declarativeNetRequest.RuleConditionKeys?.TOP_DOMAINS) showStatus("Network previews require Chrome 145 or later.");
   } catch (error) {
     showStatus(error instanceof Error ? error.message : String(error), true);
     $("pick").setAttribute("disabled", "");
@@ -99,12 +110,22 @@ $("pick").addEventListener("click", async () => {
     showStatus(`Picker unavailable: ${String(error)}`, true);
   }
 });
-$("stop-pick").addEventListener("click", () => void sendToPage({ type: "STOP_PICKER" }));
+$("stop-pick").addEventListener("click", async () => {
+  selectorInput.value = "";
+  await validateDraft();
+  await sendToPage({ type: "STOP_PICKER" }).catch(() => undefined);
+  showStatus("Selection cleared.");
+});
 selectorInput.addEventListener("input", () => void validateDraft());
 chrome.runtime.onMessage.addListener((message, sender) => {
   if ((sender.tab?.id !== undefined && sender.tab.id !== tabId) ||
       (message.tabId !== undefined && message.tabId !== tabId)) return;
   if (message.type === "PICKED_ELEMENT") {
+    if (message.resource) {
+      hostnameInput.value = message.resource.hostname;
+      pathInput.value = message.resource.path;
+      typeInput.value = message.resource.resourceType;
+    }
     selectorInput.value = message.selector;
     matching = message.count;
     $("matches").textContent = `${matching} matching ${matching === 1 ? "element" : "elements"}`;
@@ -115,12 +136,9 @@ chrome.runtime.onMessage.addListener((message, sender) => {
     $("matches").textContent = `${message.count} matching ${message.count === 1 ? "element" : "elements"}`;
   } else if (message.type === "NETWORK_TEST_DONE") {
     if (message.completed && message.site === hostname) {
-      networkCandidate = {
-        hostname: message.hostname, site: message.site, tabId, resourceType: message.resourceType,
-      };
-      $("hostname").setAttribute("value", message.hostname);
+      networkCandidate = message;
       $("save-network").removeAttribute("disabled");
-      showStatus(`Test finished; the temporary block is removed. Save affects all tabs on ${message.site}.`);
+      showStatus(`Test ended; the temporary rule is gone. A reload does not prove a match. Save affects ${message.site} and its subdomains.`);
     } else {
       networkCandidate = undefined;
       $("save-network").setAttribute("disabled", "");
@@ -131,7 +149,7 @@ chrome.runtime.onMessage.addListener((message, sender) => {
 
 $("before-after").addEventListener("click", async () => {
   const selector = selectorInput.value.trim();
-  if (!validUserSelector(selector)) return showStatus("Choose a valid selector first.", true);
+  if (paused || !matching || !validUserSelector(selector)) return showStatus("Choose a valid selector first.", true);
   previewing = !previewing;
   $("before-after").setAttribute("aria-pressed", String(previewing));
   $("before-after").textContent = previewing ? "Show original" : "Preview hidden";
@@ -158,41 +176,62 @@ $("similar").addEventListener("click", async () => {
 $("save-cosmetic").addEventListener("click", async () => {
   try {
     const selector = selectorInput.value.trim();
-    if (!validUserSelector(selector) || matching > 100) throw new Error("Narrow the selector to at most 100 matches.");
+    if (paused || !matching || !validUserSelector(selector) || matching > 100) throw new Error("Choose a selector matching 1 to 100 elements.");
+    if (matching > 50 && !confirm(`Hide all ${matching} matching elements on ${hostname}?`)) return;
     const permission = await chrome.permissions.request({ origins: [`https://${hostname}/*`, `http://${hostname}/*`] });
     if (!permission) throw new Error("Site access was not granted; the rule was not saved.");
-    previous = await getSettings();
-    const settings = { ...previous, customCosmetic: [...previous.customCosmetic, { hostname, selector }] };
+    const old = await getSettings();
+    if (!old.features.cosmetic) throw new Error("Enable page cleanup in Settings before saving.");
+    if (old.customCosmetic.some((r) => r.hostname === hostname && r.selector === selector)) throw new Error("This rule is already saved.");
+    const settings = { ...old, customCosmetic: [...old.customCosmetic, { hostname, selector }] };
     await saveSettings(settings);
+    previous = { kind: "cosmetic", selector };
     $("undo").removeAttribute("disabled");
+    await sendToPage({ type: "COMMIT_COSMETIC", selector });
+    selectorInput.value = "";
+    await validateDraft();
     showStatus("Rule saved for this site. Undo is available in this panel.");
   } catch (error) { showStatus(String(error), true); }
 });
 $("undo").addEventListener("click", async () => {
   if (!previous) return;
-  await saveSettings(previous);
+  const current = await getSettings();
+  if (previous.kind === "cosmetic") {
+    const { selector } = previous;
+    await saveSettings({ ...current, customCosmetic: current.customCosmetic.filter((r) =>
+      r.hostname !== hostname || r.selector !== selector) });
+    await sendToPage({ type: "UNDO_COSMETIC" }).catch(() => undefined);
+  } else {
+    if (current.customFilters !== previous.after) return showStatus("Filters changed. Edit them in Settings instead.", true);
+    await saveSettings({ ...current, customFilters: previous.before });
+  }
   previous = undefined;
   $("undo").setAttribute("disabled", "");
-  showStatus("Last saved change undone.");
+  showStatus("Last saved change undone. Reload to restore blocked downloads.");
+});
+for (const input of [hostnameInput, pathInput, typeInput]) input.addEventListener("input", () => {
+  networkCandidate = undefined;
+  $("save-network").setAttribute("disabled", "");
 });
 $("test-network").addEventListener("click", async () => {
   if (!confirm("This reloads the page and may discard unsaved form data. Continue?")) return;
-  const resourceType = ($("resource-type") as HTMLSelectElement).value;
+  const resourceType = typeInput.value;
+  await sendToPage({ type: "STOP_PICKER" }).catch(() => undefined);
+  selectorInput.value = "";
+  await validateDraft();
   const response = await chrome.runtime.sendMessage({
-    type: "START_NETWORK_PREVIEW", tabId, hostname: hostnameInput.value.trim(), resourceType,
+    type: "START_NETWORK_PREVIEW", tabId, site: hostname, hostname: hostnameInput.value.trim(), path: pathInput.value.trim(), resourceType,
   });
   if (response?.error) showStatus(response.error, true);
   else {
     const state = await chrome.runtime.sendMessage({ type: "GET_STATE" });
     const preview = state.preview;
     if (preview?.status === "complete" && preview.tabId === tabId && preview.site === hostname) {
-      networkCandidate = {
-        hostname: preview.hostname, site: preview.site, tabId, resourceType: preview.resourceType,
-      };
+      networkCandidate = preview;
       $("save-network").removeAttribute("disabled");
       showStatus(`Test finished. Save affects all tabs on ${hostname}.`);
     } else {
-      networkCandidate = { hostname: hostnameInput.value.trim().toLowerCase(), site: hostname, tabId, resourceType };
+      networkCandidate = undefined;
       $("save-network").setAttribute("disabled", "");
       showStatus("Temporary block active for this tab's reload.");
     }
@@ -203,16 +242,21 @@ $("cancel-network").addEventListener("click", async () => {
   networkCandidate = undefined;
   $("save-network").setAttribute("disabled", "");
   if (response?.error) showStatus(response.error, true);
-  else showStatus("Temporary network rule removed.");
+  else showStatus("Temporary network rule removed. Reload to restore blocked downloads.");
 });
 $("save-network").addEventListener("click", async () => {
   try {
     if (!networkCandidate || networkCandidate.tabId !== tabId || networkCandidate.site !== hostname) {
       throw new Error("Run the tab-only test on this site before saving a network rule.");
     }
-    if (!confirm(`This block will affect all tabs on ${hostname}. Save it?`)) return;
-    const rule = `||${networkCandidate.hostname}^$domain=${networkCandidate.site},${networkCandidate.resourceType}`;
+    const { preview } = await chrome.runtime.sendMessage({ type: "GET_STATE" });
+    if (preview?.tabId !== tabId || preview.status !== "complete" || preview.filter !== networkCandidate.filter ||
+        preview.hostname !== hostnameInput.value.trim().toLowerCase() || preview.path !== pathInput.value.trim() ||
+        preview.resourceType !== typeInput.value) throw new Error("The test expired or changed. Run it again.");
+    const rule = networkCandidate.filter;
+    if (!confirm(`Save ${rule} for all tabs on ${hostname} and its subdomains?`)) return;
     const old = await getSettings();
+    if (old.customFilters.split(/\r?\n/).includes(rule)) throw new Error("This network rule is already saved.");
     const filters = `${old.customFilters}${old.customFilters ? "\n" : ""}${rule}`;
     const conversion = convertFilters(filters, 100000);
     if (conversion.lineErrors.length) throw new Error("The generated rule did not pass validation.");
@@ -221,8 +265,13 @@ $("save-network").addEventListener("click", async () => {
       removeRuleIds: oldRules.map((item) => item.id),
       addRules: conversion.network,
     });
-    previous = old;
-    await saveSettings({ ...old, customFilters: filters });
+    try {
+      await saveSettings({ ...old, customFilters: filters });
+    } catch (error) {
+      await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: conversion.network.map((r) => r.id), addRules: oldRules });
+      throw error;
+    }
+    previous = { kind: "network", before: old.customFilters, after: filters };
     $("undo").removeAttribute("disabled");
     await chrome.runtime.sendMessage({ type: "CANCEL_NETWORK_PREVIEW", tabId });
     networkCandidate = undefined;
@@ -234,10 +283,20 @@ $("save-network").addEventListener("click", async () => {
 });
 $("settings").addEventListener("click", () => void chrome.runtime.openOptionsPage());
 $("pause-site").addEventListener("click", async () => {
+  if (!confirm("Reload this tab to apply the change? Unsaved edits may be lost.")) return;
   const response = await chrome.runtime.sendMessage({ type: "TOGGLE_SITE", tabId });
   if (response?.error) return showStatus(response.error, true);
-  $("pause-site").textContent = response.paused ? "Resume this site" : "Pause this site";
-  $("pause-site").setAttribute("aria-pressed", String(response.paused));
-  showStatus(response.paused ? "Filtering paused for this site. Reload to update existing page elements." : "Filtering resumed for this site. Reload to update existing page elements.");
+  await chrome.tabs.reload(tabId);
+  location.reload();
+});
+if (!new URLSearchParams(location.search).has("tabId")) {
+  chrome.tabs.onActivated.addListener(({ tabId: id, windowId }) => {
+    void chrome.windows.getCurrent().then((window) => {
+      if (window.id === windowId && id !== tabId) location.reload();
+    });
+  });
+}
+chrome.tabs.onUpdated.addListener((id, change) => {
+  if (id === tabId && change.url && new URL(change.url).hostname !== hostname) location.reload();
 });
 void start();

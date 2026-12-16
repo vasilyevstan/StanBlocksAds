@@ -1,0 +1,3 @@
+||adserver.test^
+||another-ad.test^
+##.ad-slot

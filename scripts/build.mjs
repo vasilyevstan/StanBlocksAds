@@ -3,14 +3,13 @@ import { copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promis
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import { convertFilters } from "../src/shared/filters.ts";
+import { convertFilters, packNetworkRules } from "../src/shared/filters.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const cache = join(root, "lists/cache");
 const stage = join(root, ".stage");
 const dist = join(root, "dist");
 const previous = join(root, ".previous");
-const budgets = { ads: 20_000, trackers: 9_000, cookies: 1_000 };
 const definitions = [
   ["ads", "easylist", "EasyList", "https://easylist.to/easylist/easylist.txt"],
   ["trackers", "easyprivacy", "EasyPrivacy", "https://easylist.to/easylist/easyprivacy.txt"],
@@ -21,26 +20,39 @@ function hash(text) {
   return createHash("sha256").update(text).digest("hex");
 }
 
-await import("./fetch-lists.mjs");
+const fixtures = process.argv.includes("--fixtures");
+if (!fixtures) await import("./fetch-lists.mjs");
 await rm(stage, { recursive: true, force: true });
 await mkdir(join(stage, "rules"), { recursive: true });
 const ruleResources = [];
 const reports = [];
-let cosmeticRules = [];
+let cosmeticRules = ["adsbygoogle", "advertisement", "ad-container", "ad-banner"].map((name) => ({
+  list: "ads", selector: `aside.${name}`, include: [], exclude: [], exception: false,
+}));
+let regexCount = 0;
 
 for (const [id, file, title, source] of definitions) {
-  const text = await readFile(join(cache, `${file}.txt`), "utf8");
+  const text = await readFile(join(fixtures ? join(root, "test/fixtures") : cache, `${file}.txt`), "utf8");
   const conversion = convertFilters(text);
-  const ordered = [...conversion.network].sort((a, b) => {
-    const score = (rule) => (rule.priority > 1 ? 100 : 0) +
-      (rule.condition.urlFilter?.startsWith("||") ? 10 : 0) +
-      (rule.condition.initiatorDomains ? 2 : 0) -
-      ((rule.condition.urlFilter?.match(/\*/g)?.length ?? 0) * 2);
-    return score(b) - score(a);
+  const uncertain = conversion.lineErrors.filter(({ line }) => line.startsWith("@@") &&
+    !/[$,](generichide|elemhide|popup|csp|redirect-rule|badfilter)(?:,|$|=)/.test(line))
+    .map(({ line }) => line.slice(2).split("$")[0].toLowerCase());
+  const safe = conversion.network.filter(({ action, condition }) => {
+    if (action.type !== "block" || !condition.urlFilter) return true;
+    const pattern = condition.urlFilter.toLowerCase().replace(/[|^*]/g, "");
+    const host = pattern.split("/")[0];
+    return !uncertain.some((exception) => exception.includes(pattern) ||
+      (host && exception.startsWith(`||${host}`)));
   });
-  const selected = ordered.slice(0, budgets[id]).map((rule, index) => ({ ...rule, id: index + 1 }));
-  if (conversion.network.length && !selected.length && id !== "cookies") {
-    throw new Error(`${title}: source has network rules but none were convertible`);
+  const selected = packNetworkRules(safe);
+  if (!selected.length && (id !== "cookies" || !conversion.cosmetic.length)) {
+    throw new Error(`${title}: no usable filters`);
+  }
+  for (const [i, rule] of selected.entries()) {
+    const c = rule.condition;
+    if (c.regexFilter) regexCount++;
+    if (rule.id !== i + 1 || !rule.action.type || !(c.urlFilter || c.requestDomains?.length || c.regexFilter) ||
+        (c.urlFilter && /[^\x20-\x7e]/.test(c.urlFilter))) throw new Error(`${id}: invalid rule ${rule.id}`);
   }
   if (conversion.cosmetic.length) {
     cosmeticRules.push(...conversion.cosmetic.map((rule) => ({ ...rule, list: id })));
@@ -50,60 +62,26 @@ for (const [id, file, title, source] of definitions) {
     ruleResources.push({ id, enabled: false, path: `rules/${id}.json` });
   }
   reports.push({
-    id, title, source,
+    id, title, source: fixtures ? `test/fixtures/${file}.txt` : source,
     sha256: hash(text), sourceLines: text.split(/\r?\n/).length,
     networkParsed: conversion.network.length, networkBuilt: selected.length,
-    networkSkippedForCapacity: Math.max(0, conversion.network.length - selected.length),
+    networkCovered: safe.length, withheldForExceptions: conversion.network.length - safe.length,
     cosmeticsParsed: conversion.cosmetic.length, skipped: conversion.skipped,
   });
 }
+const total = reports.reduce((sum, item) => sum + item.networkBuilt, 0);
+if (total > 30_000 || regexCount > 1000) throw new Error(`Chrome allocation exceeded: ${total} static, ${regexCount} regex`);
 cosmeticRules = [...new Map(cosmeticRules.map((rule) =>
   [`${rule.list}\0${rule.selector}\0${rule.include.join(",")}\0${rule.exclude.join(",")}\0${rule.exception}`, rule],
 )).values()];
 
-function hostBucket(hostname) {
-  let value = 2166136261;
-  for (const character of hostname) {
-    value ^= character.charCodeAt(0);
-    value = Math.imul(value, 16777619);
-  }
-  return value >>> 24;
-}
-
-const genericExceptions = new Set(cosmeticRules.filter((rule) => rule.exception)
-  .map((rule) => rule.selector));
-const cosmeticShards = Array.from({ length: 256 }, () => ({}));
+const index = Object.create(null);
 for (const rule of cosmeticRules) {
-  if (!rule.include.length) {
-    continue;
-  }
-  for (const host of rule.include) {
-    const bucket = cosmeticShards[hostBucket(host)];
-    bucket[host] ??= [];
-    bucket[host].push({ ...rule, include: [host] });
-  }
+  const token = !/[,\\]/.test(rule.selector) && rule.selector.match(/^(?:[\w-]+)?([.#][\w-]+)(?=$|[ .#:[>~+])/);
+  const keys = rule.include.length ? rule.include.map((h) => `@${h}`) : [!rule.exception && token?.[1] || "*"];
+  for (const key of keys) (index[key] ??= []).push(rule);
 }
-await mkdir(join(stage, "rules/cosmetics"), { recursive: true });
-const genericSelectors = [...new Set(cosmeticRules
-  .filter((rule) => !rule.include.length && !rule.exception && !genericExceptions.has(rule.selector))
-  .map((rule) => rule.selector))];
-const genericSelectorsByList = {};
-for (const id of ["ads", "trackers", "cookies"]) {
-  const selectors = [...new Set(cosmeticRules.filter((rule) =>
-    rule.list === id && !rule.include.length && !rule.exception &&
-    !genericExceptions.has(rule.selector),
-  ).map((rule) => rule.selector))];
-  genericSelectorsByList[id] = selectors;
-  const declarations = id === "cookies"
-    ? "display:none!important;--sba-cookie-hidden:1!important"
-    : "display:none!important";
-  const scope = `:root[data-sba-${id}="enabled"]`;
-  await writeFile(join(stage, "rules/cosmetics", `${id}.css`),
-    `${selectors.map((selector) => `${scope} ${selector}{${declarations}}`).join("\n")}\n`);
-}
-for (let index = 0; index < cosmeticShards.length; index++) {
-  await writeFile(join(stage, "rules/cosmetics", `host-${index}.json`), JSON.stringify(cosmeticShards[index]));
-}
+await writeFile(join(stage, "rules/cosmetics.json"), JSON.stringify(index));
 
 const manifest = JSON.parse(await readFile(join(root, "src/manifest.json"), "utf8"));
 manifest.declarative_net_request.rule_resources = ruleResources;
@@ -111,17 +89,13 @@ await writeFile(join(stage, "manifest.json"), JSON.stringify(manifest, null, 2) 
 await writeFile(join(stage, "report.json"), JSON.stringify({
   generatedAt: new Date().toISOString(),
   chromeMinimumVersion: manifest.minimum_chrome_version,
-  totalStaticRules: reports.reduce((sum, item) => sum + item.networkBuilt, 0),
+  totalStaticRules: total, regexCount, remainingStaticRules: 30_000 - total, fixtures,
   guaranteedStaticRuleBudget: 30_000,
-  withinGuaranteedBudget: reports.reduce((sum, item) => sum + item.networkBuilt, 0) <= 30_000,
-  genericCosmeticSelectors: genericSelectors.length,
-  genericCosmeticSelectorsByList: Object.fromEntries(
-    Object.entries(genericSelectorsByList).map(([id, selectors]) => [id, selectors.length]),
-  ),
-  genericSelectorsExcludedToHonorCosmeticExceptions: genericExceptions.size,
+  genericCosmeticSelectors: cosmeticRules.filter((rule) => !rule.include.length && !rule.exception).length,
   lists: reports,
 }, null, 2) + "\n");
 await copyFile(join(root, "CREDITS"), join(stage, "CREDITS"));
+await copyFile(join(root, "LICENSE"), join(stage, "LICENSE"));
 for (const file of ["panel.html", "options.html", "ui.css"]) {
   await copyFile(join(root, "src", file), join(stage, file));
 }
@@ -166,8 +140,8 @@ try {
 }
 await rm(previous, { recursive: true, force: true });
 console.log(`Built ${reports.reduce((sum, item) => sum + item.networkBuilt, 0)} network rules and ${cosmeticRules.length} cosmetic rules.`);
-console.log(`Cosmetics: ${genericSelectors.length} generic CSS selectors; ${genericExceptions.size} withheld globally to honor site exceptions; ${cosmeticShards.filter((item) => Object.keys(item).length).length} host shards.`);
+console.log(`Cosmetics: ${Object.keys(index).length} host and selector keys.`);
 for (const item of reports) {
-  console.log(`${item.title}: ${item.networkBuilt}/${item.networkParsed} network, ${item.cosmeticsParsed} cosmetic; skipped ${JSON.stringify(item.skipped)}`);
+  console.log(`${item.title}: ${item.networkCovered}/${item.networkParsed} filters in ${item.networkBuilt} rules, ${item.cosmeticsParsed} cosmetic; skipped ${JSON.stringify(item.skipped)}`);
 }
 console.log(`Manifest contains ${ruleResources.length} non-empty network rulesets; build report: dist/report.json`);
