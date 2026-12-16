@@ -1,9 +1,20 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS, getSettings } from "../../src/shared/settings.js";
+import { youtubeEnabled } from "../../src/shared/youtube.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
 describe("local settings", () => {
+  it("limits YouTube cleanup to allowed hosts and respects exact and parent pauses", () => {
+    const on = { ...DEFAULT_SETTINGS, features: { cosmetic: false, youtube: true } };
+    expect(youtubeEnabled(DEFAULT_SETTINGS, "www.youtube.com")).toBe(false);
+    expect(youtubeEnabled(on, "www.youtube.com")).toBe(true);
+    expect(youtubeEnabled(on, "notyoutube.com")).toBe(false);
+    expect(youtubeEnabled({ ...on, pausedSites: ["youtube.com"] }, "m.youtube.com")).toBe(false);
+    expect(youtubeEnabled({ ...on, pausedSites: ["www.youtube.com"] }, "www.youtube.com")).toBe(false);
+    expect(youtubeEnabled({ ...on, pausedSites: ["m.youtube.com"] }, "www.youtube.com")).toBe(true);
+  });
+
   it("uses Balanced defaults on a fresh install", async () => {
     vi.stubGlobal("chrome", { storage: { local: { get: vi.fn().mockResolvedValue({}) } } });
     const settings = await getSettings();

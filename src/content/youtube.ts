@@ -1,40 +1,54 @@
 import { getSettings } from "../shared/settings.js";
+import { youtubeEnabled } from "../shared/youtube.js";
 
-const styleId = "stanblocksads-youtube";
+let style: HTMLStyleElement | undefined;
 let observer: MutationObserver | undefined;
 
 function stop(): void {
   observer?.disconnect();
   observer = undefined;
-  document.getElementById(styleId)?.remove();
+  style?.remove();
+  style = undefined;
 }
 
 function start(): void {
-  if (!["www.youtube.com", "m.youtube.com", "youtube.com"].includes(location.hostname)) return;
-  if (document.getElementById(styleId)) return;
-  const style = document.createElement("style");
-  style.id = styleId;
+  if (style) return;
+  style = document.createElement("style");
   style.textContent = [
     "ytd-ad-slot-renderer",
     "ytd-promoted-sparkles-web-renderer",
     "ytd-promoted-video-renderer",
     ".ytp-ad-overlay-container",
-    ".ytp-ad-player-overlay",
   ].join(",") + "{display:none!important}";
   (document.head ?? document.documentElement).append(style);
-  observer = new MutationObserver(() => {
-    if (!document.querySelector(".ad-showing")) return;
+  let clicked: HTMLButtonElement | undefined;
+  const skipAd = () => {
     const skip = document.querySelector<HTMLButtonElement>(
-      ".ytp-ad-skip-button, .ytp-ad-skip-button-modern",
+      ".html5-video-player.ad-showing button:is(.ytp-ad-skip-button, .ytp-ad-skip-button-modern)",
     );
-    if (skip && !skip.disabled && skip.getClientRects().length) skip.click();
+    if (!skip || skip.disabled || skip.getAttribute("aria-disabled") === "true" ||
+        !skip.getClientRects().length || getComputedStyle(skip).visibility !== "visible") {
+      clicked = undefined;
+      return;
+    }
+    if (clicked === skip) return;
+    clicked = skip;
+    skip.click();
+  };
+  observer = new MutationObserver(skipAd);
+  observer.observe(document.documentElement, {
+    childList: true, subtree: true, attributes: true,
+    attributeFilter: ["class", "disabled", "aria-disabled", "hidden"],
   });
-  observer.observe(document.documentElement, { childList: true, subtree: true });
+  skipAd();
 }
 
-void getSettings().then((settings) => settings.features.youtube ? start() : stop());
+function update() {
+  void getSettings().then((settings) => youtubeEnabled(settings, location.hostname) ? start() : stop())
+    .catch((error: unknown) => console.error("Could not update YouTube filtering:", error));
+}
+update();
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local" || !changes.settings) return;
-  void getSettings().then((settings) => settings.features.youtube ? start() : stop())
-    .catch((error: unknown) => console.error("Could not update YouTube filtering:", error));
+  update();
 });

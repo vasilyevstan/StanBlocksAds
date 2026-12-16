@@ -1,4 +1,5 @@
 import { getSettings, saveSettings } from "../shared/settings.js";
+import { youtubeHosts } from "../shared/youtube.js";
 import { convertFilters, cosmeticsForHost, type CosmeticRule } from "../shared/filters.js";
 
 const RULESET_IDS = chrome.runtime.getManifest().declarative_net_request?.rule_resources
@@ -76,7 +77,7 @@ async function syncYouTube(): Promise<void> {
   const existing = await chrome.scripting.getRegisteredContentScripts({ ids: ["youtube-filter"] });
   if (existing.length) await chrome.scripting.unregisterContentScripts({ ids: ["youtube-filter"] });
   const settings = await getSettings();
-  const hosts = ["https://www.youtube.com/*", "https://m.youtube.com/*", "https://youtube.com/*"];
+  const hosts = youtubeHosts.map((host) => `https://${host}/*`);
   if (!settings.features.youtube || !await chrome.permissions.contains({ origins: hosts })) return;
   await chrome.scripting.registerContentScripts([{
     id: "youtube-filter",
