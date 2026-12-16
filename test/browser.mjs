@@ -249,6 +249,45 @@ try {
   assert.equal(imageRequests, savedAfterUndo + 1, "undo removes the persistent network rule");
   console.log("PASS setup, cookie toggle/scroll unlock, visual select/preview/save/undo, tab-scoped network test, persistent site rule and undo");
 
+  await extensionPage.waitForFunction(async () =>
+    (await chrome.scripting.getRegisteredContentScripts({ ids: ["youtube-filter"] })).length === 1);
+  const video = await context.newPage();
+  await video.route("https://www.youtube.com/**", (route) => route.fulfill({
+    contentType: "text/html",
+    body: `<ytd-ad-slot-renderer style="display:block">Sponsored</ytd-ad-slot-renderer>
+      <button id="outside" class="ytp-ad-skip-button" onclick="this.textContent='Wrong'">Outside</button>
+      <div class="html5-video-player"><video controls></video>
+        <button id="play" onclick="this.textContent='Wrong'">Play</button>
+        <button id="skip" class="ytp-ad-skip-button-modern" onclick="this.textContent=Number(this.textContent)+1">0</button>
+      </div>`,
+  }));
+  await video.goto("https://www.youtube.com/watch?v=fixture");
+  await video.locator("ytd-ad-slot-renderer").waitFor({ state: "hidden" });
+  assert.equal(await video.textContent("#skip"), "0");
+  await video.evaluate(() => {
+    document.querySelector("#skip").disabled = true;
+    document.querySelector(".html5-video-player").classList.add("ad-showing");
+  });
+  assert.equal(await video.textContent("#skip"), "0");
+  await video.evaluate(() => { document.querySelector("#skip").disabled = false; });
+  await video.waitForFunction(() => document.querySelector("#skip").textContent === "1");
+  await video.evaluate(() => document.body.append(document.createElement("div")));
+  assert.equal(await video.textContent("#skip"), "1");
+  assert.equal(await video.textContent("#outside"), "Outside");
+  assert.equal(await video.textContent("#play"), "Play");
+  assert.ok(await video.locator("video").isVisible());
+  await extensionPage.evaluate(async () => {
+    const { settings } = await chrome.storage.local.get("settings");
+    await chrome.storage.local.set({ settings: { ...settings, pausedSites: ["youtube.com"] } });
+  });
+  await video.locator("ytd-ad-slot-renderer").waitFor({ state: "visible" });
+  await extensionPage.evaluate(async () => {
+    const { settings } = await chrome.storage.local.get("settings");
+    await chrome.storage.local.set({ settings: { ...settings, pausedSites: [] } });
+  });
+  await video.close();
+  console.log("PASS simulated YouTube ad slot, skip eligibility, playback controls and pause");
+
   if (process.argv.includes("--benchmark")) {
     await benchmark(page, extensionPage, address.port, JSON.parse(await readFile(join(extensionPath, "report.json"), "utf8")), args);
   }
