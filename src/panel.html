@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>StanBlocksAds · Page controls</title><link rel="stylesheet" href="ui.css"></head>
+<body>
+<header><div class="row"><h1>Page controls</h1><button class="quiet" id="settings">Settings</button></div><p id="site">Checking this page…</p><div class="actions"><button id="pause-site">Pause this site</button></div></header>
+<main>
+  <section><div class="row"><h2>Hide an element</h2><span class="badge">Preview first</span></div>
+    <p>Pick something on this page, then choose its selector. The outline disappears when you leave picker mode.</p>
+    <div class="actions"><button class="primary" id="pick">Pick on page</button><button id="stop-pick">Cancel pick</button></div>
+  </section>
+  <section><label for="selector"><strong>Target selector</strong></label>
+    <input id="selector" autocomplete="off" placeholder="Choose an element on the page">
+    <div class="row"><span id="matches" class="match-count">No selection yet</span><button class="quiet" id="wider">Select container</button></div>
+    <div class="actions"><button id="similar">Similar items</button><button id="narrower">Narrow selection</button></div>
+    <div class="actions"><button id="before-after" aria-pressed="false">Preview hidden</button><button class="primary" id="save-cosmetic" disabled>Save for this site</button><button id="undo" disabled>Undo</button></div>
+    <p class="status" id="status" role="status" aria-live="polite"></p>
+  </section>
+  <section><h2>Test a network filter</h2><p>Blocks this host and resource type in this tab only for one reload. Saving it later affects other tabs on this site too.</p>
+    <label for="hostname">Request host</label><input id="hostname" inputmode="url" autocomplete="off" placeholder="ads.example">
+    <label for="resource-type">Resource type</label><select id="resource-type">
+      <option value="image">Images</option><option value="script">Scripts</option><option value="stylesheet">Stylesheets</option>
+      <option value="xmlhttprequest">Data requests</option><option value="subdocument">Embedded pages</option>
+      <option value="font">Fonts</option><option value="media">Media</option><option value="other">Other</option>
+    </select>
+    <div class="actions"><button id="test-network">Test and reload this tab</button><button id="save-network" disabled>Save for this site</button><button id="cancel-network">Cancel test</button></div>
+    <p class="warning">Network test reloads the page. Unsaved form data may be lost. It never blocks page navigation.</p>
+  </section>
+  <section><h2>Filtering status</h2><p id="health" class="status" role="status"></p></section>
+</main>
+<script type="module" src="panel.js"></script>
+</body></html>
