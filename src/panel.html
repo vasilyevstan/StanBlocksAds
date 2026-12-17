@@ -1,46 +1,68 @@
 <!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>StanBlocksAds · Page controls</title><link rel="stylesheet" href="ui.css"></head>
-<body>
+<body class="panel">
 <header>
-  <div class="row"><h1><img src="icons/32.png" width="26" height="26" alt="">Page controls</h1><button class="quiet" id="settings">Settings</button></div>
+  <div class="row"><h1><img src="icons/32.png" width="26" height="26" alt="">StanBlocksAds</h1><button class="quiet" id="settings">Settings</button></div>
   <p id="site">Checking this page…</p>
-  <div id="blocked" hidden>
-    <div class="row"><strong id="total" role="status">Counting network blocks…</strong><button id="refresh-count">Refresh</button></div>
+  <button id="site-switch" class="switch" role="switch" aria-checked="true" aria-describedby="switch-note" disabled>
+    <span class="track" aria-hidden="true"></span><span id="switch-label">Blocking on this site</span>
+  </button>
+  <p id="switch-note" class="hint">Switching reloads the page.</p>
+</header>
+<main>
+  <section id="blocked" hidden>
+    <strong id="total" role="status">Counting…</strong>
     <dl id="breakdown" hidden>
       <dt>Ads</dt><dd id="ads-count"></dd>
       <dt>Trackers</dt><dd id="trackers-count"></dd>
       <dt>Potential threats</dt><dd id="threats-count"></dd>
       <dt>Other blocks</dt><dd id="other-count"></dd>
     </dl>
-    <p id="count-note"></p>
-  </div>
-  <div class="actions"><button id="pause-site">Pause this site</button></div>
-</header>
-<main>
-  <section><h2>Hide an ad</h2>
-    <p>Choose an item on the page. Preview the result before saving it for this site.</p>
-    <div class="actions"><button class="primary" id="pick">Pick on page</button><button id="stop-pick">Cancel selection</button></div>
+    <p id="count-note" class="hint"></p>
+    <div id="sources-box" hidden>
+      <h2 id="sources-title">Blocked sources</h2>
+      <p id="allow-help" class="hint">Something missing? Allow its source on this site; the page reloads.</p>
+      <ul id="sources" aria-labelledby="sources-title"></ul>
+      <button class="quiet" id="more-sources" hidden>Show all</button>
+    </div>
+  </section>
+  <section id="hide"><h2>Still see an ad?</h2>
+    <p>Pick it on the page and preview the result before you keep it hidden.</p>
+    <div class="actions"><button class="primary" id="pick" disabled>Pick an ad</button><button id="stop-pick" disabled>Cancel selection</button></div>
   </section>
   <section id="selection" hidden>
     <div class="row"><span id="matches" class="match-count">No selection yet</span><button class="quiet" id="wider">Select container</button></div>
     <div class="actions"><button id="similar">Similar items</button><button id="narrower">Narrow selection</button></div>
     <details><summary>Edit selector</summary><label for="selector">CSS selector</label>
-      <input id="selector" autocomplete="off" placeholder="Choose an element on the page"></details>
-    <div class="actions"><button id="before-after" aria-pressed="false">Preview hidden</button><button class="primary" id="save-cosmetic" disabled>Save for this site</button></div>
+      <input id="selector" autocomplete="off" spellcheck="false" placeholder="Choose an element on the page"></details>
+    <div class="actions"><button id="before-after" aria-pressed="false">Preview hidden</button><button class="primary" id="save-cosmetic" disabled>Keep hidden on this site</button></div>
   </section>
   <p class="status" id="status" role="status" aria-live="polite"></p>
   <button id="undo" disabled>Undo</button>
-  <details id="network"><summary>Test a network filter</summary><p>Hiding an element does not stop downloads. Test one resource type in this tab for one reload. Saving affects all tabs on this site and its subdomains.</p>
-    <label for="hostname">Request host</label><input id="hostname" inputmode="url" autocomplete="off" placeholder="ads.example">
-    <label for="path">Path prefix (optional)</label><input id="path" autocomplete="off" placeholder="/banners/">
-    <label for="resource-type">Resource type</label><select id="resource-type">
-      <option value="image">Images</option><option value="script">Scripts</option><option value="stylesheet">Stylesheets</option>
-      <option value="xmlhttprequest">Data requests</option><option value="subdocument">Embedded pages</option>
-      <option value="font">Fonts</option><option value="media">Media</option><option value="other">Other</option>
+  <details id="network" data-step="edit">
+    <summary>Block where an ad comes from</summary>
+    <p>Hiding an ad only covers it up; it still downloads. Blocking its source stops the download. Picking an image or frame fills this in.</p>
+    <label for="hostname">Ad server</label>
+    <input id="hostname" inputmode="url" autocomplete="off" spellcheck="false" placeholder="ads.example.com" aria-describedby="hostname-hint">
+    <p id="hostname-hint" class="hint">The address the ad loads from, without https://</p>
+    <label for="resource-type">What to block</label>
+    <select id="resource-type">
+      <option value="image">Images</option><option value="subdocument">Embedded frames</option><option value="script">Scripts</option>
+      <option value="media">Video and audio</option><option value="xmlhttprequest">Data requests</option>
+      <option value="stylesheet">Style sheets</option><option value="font">Fonts</option><option value="other">Other files</option>
     </select>
-    <div class="actions"><button id="test-network">Test and reload this tab</button><button id="save-network" disabled>Save for this site</button><button id="cancel-network">Cancel test</button></div>
-    <p class="warning">Network test reloads the page. Unsaved form data may be lost. It never blocks page navigation.</p>
+    <label for="path">Only addresses starting with <span class="optional">(optional)</span></label>
+    <input id="path" autocomplete="off" spellcheck="false" placeholder="/banners/" aria-describedby="path-hint">
+    <p id="path-hint" class="hint">Leave empty to block all of them from this server.</p>
+    <p id="network-summary" class="summary" aria-live="polite">Enter the ad server to continue.</p>
+    <p id="tried-question" class="question">Is the ad gone, and does the rest of the page still work?</p>
+    <div class="actions">
+      <button class="primary" id="test-network" disabled>Try it: reload this tab</button>
+      <button class="primary" id="save-network" disabled>Keep blocking</button>
+      <button id="cancel-network">Discard</button>
+    </div>
+    <p id="network-note" class="hint">Only this tab, for one reload. Anything typed on the page may be lost.</p>
   </details>
   <details><summary>Filtering status</summary><p id="health" class="status" role="status"></p></details>
 </main>

@@ -26,7 +26,7 @@ let imageRequests = 0;
 let stripClicks = 0;
 const server = createServer((request, response) => {
   if (fixtureResponse(request, response)) return;
-  if (request.url === "/pixel.png" || request.url === "/count.png") {
+  if (request.url === "/pixel.png" || request.url === "/count.png" || request.url === "/banner.png") {
     imageRequests++;
     response.writeHead(200, { "content-type": "image/gif", "cache-control": "no-store" });
     response.end(Buffer.from("R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=", "base64"));
@@ -35,6 +35,14 @@ const server = createServer((request, response) => {
   response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
   if (request.url === "/framed") {
     response.end(`<html><body style="margin:0"><main id="content">Framed article</main><div class="sticky-strip" style="position:fixed;left:0;right:0;bottom:0;height:60px;z-index:95"><iframe id="strip-1-ge1X8" src="http://widgets.test:${address?.port ?? 0}/strip" style="border:0;width:100%;height:60px"></iframe></div></body></html>`);
+    return;
+  }
+  if (request.url === "/beacon") {
+    response.end(`<html><body><main>Leaving soon</main><script>addEventListener("pagehide", () => navigator.sendBeacon("http://beacon.test:${address?.port ?? 0}/bye", "x"));</script></body></html>`);
+    return;
+  }
+  if (request.url === "/cards") {
+    response.end(`<html><body><main><div class="card"><h2>Story</h2><p>Real news</p></div><div class="card"><p>Lead</p><h2 id="promo">Sponsored</h2><img id="banner" src="http://cdn.test:${address?.port ?? 0}/banner.png" width="20" height="20"></div></main></body></html>`);
     return;
   }
   if (request.url === "/strip" || request.url === "/strip-clicked") {
@@ -60,7 +68,7 @@ async function menuExists(worker, menuId) {
     });
   }), menuId);
 }
-const menuIds = ["block-visible", "pick-on-page"];
+const menuIds = ["block-visible", "allow-blocked", "toggle-site", "pick-on-page", "toggle-site-action"];
 
 async function waitForTitle(worker, tabId, expected) {
   const deadline = Date.now() + 10000;
@@ -127,7 +135,7 @@ try {
     const id = await worker.evaluate(async (url) => (await chrome.tabs.query({})).find((t) => t.url === url).id, site.url());
     const firstHover = await waitForTitle(worker, id, "news.test");
     assert.match(firstHover, /news\.test\nClick to see what the shield caught\./);
-    assert.match(firstHover, /Right-click the shield/);
+    assert.match(firstHover, /Right-click it and choose StanBlocksAds/);
     assert.doesNotMatch(firstHover, /last check/);
     await assert.rejects(worker.evaluate((tabId) => chrome.declarativeNetRequest.getMatchedRules({ tabId }), id), /activeTab/);
     const newHit = site.waitForEvent("requestfailed", (r) => r.url().endsWith("/count.png"));
@@ -149,6 +157,189 @@ try {
     console.log("PASS unmodified toolbar grant, real side panel, statistics and menu registration");
   } finally {
     await restricted.close();
+  }
+
+  // Release permissions plus granted site access (what Settings asks for), no feedback permission:
+  // the real side panel must show live counts without another click after any navigation.
+  const releaseDir = join(scratch, "release");
+  await cp(resolve("dist"), releaseDir, { recursive: true });
+  const releaseManifest = JSON.parse(await readFile(join(releaseDir, "manifest.json"), "utf8"));
+  releaseManifest.host_permissions = releaseManifest.optional_host_permissions;
+  delete releaseManifest.optional_host_permissions;
+  await writeFile(join(releaseDir, "manifest.json"), JSON.stringify(releaseManifest));
+  const releaseProfile = join(scratch, "release-profile");
+  const live = await chromium.launchPersistentContext(releaseProfile, {
+    channel: "chromium", headless: true, args: [
+      `--disable-extensions-except=${releaseDir}`, `--load-extension=${releaseDir}`, "--enable-unsafe-extension-debugging",
+      "--host-resolver-rules=MAP * 127.0.0.1", "--no-proxy-server", "--remote-debugging-port=0",
+    ],
+  });
+  try {
+    let worker = live.serviceWorkers()[0] ?? await live.waitForEvent("serviceworker");
+    const extId = new URL(worker.url()).host;
+    const debugPort = (await readFile(join(releaseProfile, "DevToolsActivePort"), "utf8")).split("\n")[0];
+    const panelEval = async (expression) => {
+      const targets = await (await fetch(`http://127.0.0.1:${debugPort}/json`)).json();
+      const target = targets.find((t) => t.url.startsWith(`chrome-extension://${extId}/panel.html`));
+      if (!target) return undefined;
+      const socket = new WebSocket(target.webSocketDebuggerUrl);
+      await new Promise((done, fail) => { socket.onopen = done; socket.onerror = fail; });
+      try {
+        return await new Promise((done) => {
+          socket.onmessage = (event) => {
+            const data = JSON.parse(event.data);
+            if (data.id === 1) done(data.result?.result?.value);
+          };
+          socket.send(JSON.stringify({ id: 1, method: "Runtime.evaluate",
+            params: { expression, returnByValue: true, awaitPromise: true, userGesture: true } }));
+        });
+      } finally { socket.close(); }
+    };
+    const panelView = () => panelEval(`({ site: document.querySelector("#site").textContent,
+      total: document.querySelector("#total").textContent, hidden: document.querySelector("#blocked").hidden,
+      hosts: [...document.querySelectorAll("#sources .host")].map((n) => n.textContent),
+      switchLabel: document.querySelector("#switch-label").textContent,
+      checked: document.querySelector("#site-switch").getAttribute("aria-checked"),
+      refresh: Boolean(document.querySelector("#refresh-count")), keep: globalThis.__keep ?? null,
+      status: document.querySelector("#status").textContent })`);
+    const waitPanel = async (check, label) => {
+      const deadline = Date.now() + 10000;
+      let view;
+      do {
+        view = await panelView().catch(() => undefined);
+        if (view && check(view)) return view;
+        await delay(100);
+      } while (Date.now() < deadline);
+      assert.fail(`${label}: ${JSON.stringify(view)}`);
+    };
+    const setup = live.pages().find((p) => p.url().endsWith("/options.html")) ?? await live.newPage();
+    if (!setup.url().endsWith("/options.html")) await setup.goto(`chrome-extension://${extId}/options.html`);
+    await setup.evaluate(async () => {
+      // Install-time setup may save concurrently; retry on a revision conflict.
+      for (let attempt = 0; ; attempt++) {
+        const { settings } = await chrome.runtime.sendMessage({ type: "GET_STATE" });
+        const response = await chrome.runtime.sendMessage({ type: "SAVE_SETTINGS",
+          settings: { ...settings, setupComplete: true, customFilters: "||ads.test^$image\n||beacon.test^" } });
+        if (response?.ok) return;
+        if (attempt > 10) throw new Error(response?.error);
+        await new Promise((done) => setTimeout(done, 200));
+      }
+    });
+    const guard = await setup.evaluate(() => chrome.runtime.sendMessage({ type: "TOGGLE_SITE", tabId: -1 }));
+    assert.match(guard.error, /still loading/, "a panel that is not ready cannot toggle a site");
+    assert.deepEqual(await setup.evaluate(async () => (await chrome.storage.local.get("settings")).settings.pausedSites), []);
+    const site = await live.newPage();
+    await site.goto(origin);
+    await site.bringToFront();
+    const tabOf = (url) => worker.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)?.id, url);
+    const siteTab = await tabOf(site.url());
+    const browserSession = await live.browser().newBrowserCDPSession();
+    const tabTarget = async () => (await browserSession.send("Target.getTargets", { filter: [{ type: "tab" }] }))
+      .targetInfos.find((t) => t.url === site.url());
+    await browserSession.send("Extensions.triggerAction", { id: extId, targetId: (await tabTarget()).targetId });
+    let view = await waitPanel((v) => v.total === "1 request blocked on this page", "first open");
+    assert.deepEqual(view.hosts, ["ads.test"]);
+    assert.equal(view.checked, "true");
+    assert.equal(view.refresh, false, "live counts replace the Refresh button");
+    assert.match(await waitForTitle(worker, siteTab, "1 request blocked on this page"), /Most from ads\.test \(1\)/);
+
+    // The reported bug: after a cross-site navigation the panel showed "Counts unavailable".
+    // The previous page sends a blocked beacon while unloading; it must not count against the next page.
+    await site.goto(`${origin}/beacon`);
+    await waitPanel((v) => v.total === "Nothing blocked on this page yet", "beacon page");
+    await worker.evaluate(() => chrome.webRequest.onErrorOccurred.addListener((d) => {
+      if (d.url.includes("beacon.test")) globalThis.beaconSeen = d.error;
+    }, { urls: ["<all_urls>"] }));
+    await site.goto(`http://othernews.test:${address.port}/`);
+    view = await waitPanel((v) => v.site === "othernews.test" && v.total === "1 request blocked on this page", "cross-site navigation");
+    await delay(600);
+    view = await panelView();
+    assert.equal(await worker.evaluate(() => globalThis.beaconSeen), "net::ERR_BLOCKED_BY_CLIENT", "the unload beacon was sent and blocked");
+    assert.deepEqual([view.total, view.hosts], ["1 request blocked on this page", ["ads.test"]], "the unload beacon is not counted here");
+    await assert.rejects(worker.evaluate((tabId) => chrome.declarativeNetRequest.getMatchedRules({ tabId }), siteTab), /activeTab/,
+      "negative control: Chrome withholds matched rules here, so the count must come from the live log");
+    await panelEval("globalThis.__keep = 1");
+    await site.evaluate(() => history.pushState({}, "", "/spa-route"));
+    await site.goto(`http://othernews.test:${address.port}/nested`);
+    view = await waitPanel((v) => v.total === "1 request blocked on this page" && v.keep === 1, "same-site navigation");
+
+    // Stop only the extension worker, then block a new request: the panel reconnects and keeps counting.
+    const swTarget = (await browserSession.send("Target.getTargets")).targetInfos
+      .find((t) => t.type === "service_worker" && t.url.startsWith(`chrome-extension://${extId}/`));
+    await browserSession.send("Target.closeTarget", { targetId: swTarget.targetId }).catch(() => undefined);
+    await delay(500);
+    const restarted = live.waitForEvent("serviceworker", { timeout: 10000 }).catch(() => undefined);
+    await site.evaluate((port) => { document.querySelector("#pixel").src = `http://ads.test:${port}/count.png`; }, address.port);
+    worker = (await restarted) ?? live.serviceWorkers()[0];
+    view = await waitPanel((v) => v.total === "2 requests blocked on this page" && v.keep === 1, "after worker restart");
+    assert.match(await waitForTitle(worker, siteTab, "2 requests blocked on this page"), /ads\.test \(2\)/);
+
+    // A new tab: the panel follows it, shows no website, then starts as soon as the tab loads one.
+    const other = await live.newPage();
+    await other.bringToFront();
+    await waitPanel((v) => v.site === "No website in this tab", "new tab");
+    await other.goto(origin);
+    view = await waitPanel((v) => v.site === "news.test" && v.total === "1 request blocked on this page", "new tab loads a site");
+    await site.bringToFront();
+    await waitPanel((v) => v.site === "othernews.test" && v.total === "2 requests blocked on this page", "back to the first tab");
+
+    // Allow the blocked source on this site only; another site keeps blocking it; Undo restores the block.
+    const loaded = (target) => target.locator("#pixel").evaluate((img) => img.complete && img.naturalWidth > 0);
+    const afterLoad = async (target, action) => {
+      const load = target.waitForEvent("load", { timeout: 10000 });
+      const result = await action();
+      await load.catch(async (error) => {
+        console.log("no reload:", result, JSON.stringify(await panelView()),
+          await panelEval(`[...document.querySelectorAll("#sources button")].map((b) => b.getAttribute("aria-label") + ":" + b.disabled)`));
+        throw error;
+      });
+      await target.waitForFunction(() => document.querySelector("#pixel").complete);
+    };
+    await afterLoad(site, () => panelEval(`document.querySelector('#sources button[aria-label="Allow ads.test on othernews.test"]').click(), true`));
+    assert.equal(await loaded(site), true, "the allowed source loads on this site");
+    await afterLoad(other, () => other.reload());
+    assert.equal(await loaded(other), false, "negative control: the allow does not leak to other sites");
+    assert.match(await setup.evaluate(async () => (await chrome.storage.local.get("settings")).settings.customFilters),
+      /^\|\|ads\.test\^\$image\n\|\|beacon\.test\^\n@@\|\|ads\.test\^\$(top|domain)=othernews\.test$/);
+    // Settings, open in another tab without unsaved edits, shows the panel's change immediately.
+    await setup.waitForFunction(() => document.querySelector("#rules").value.includes("@@||ads.test^"));
+    await panelEval(`document.querySelector("#undo").click()`);
+    await waitPanel((v) => v.status.startsWith("Last saved change undone"), "allow undo");
+    await setup.waitForFunction(() => !document.querySelector("#rules").value.includes("@@"));
+    await afterLoad(site, () => site.reload());
+    assert.equal(await loaded(site), false, "undo blocks the source again");
+
+    // Site switch: off pauses blocking for this site only, on restores it.
+    await afterLoad(site, () => panelEval(`document.querySelector("#site-switch").click(), true`));
+    view = await waitPanel((v) => v.checked === "false" && v.switchLabel === "Paused on this site", "switch off");
+    assert.equal(view.hidden, true, "a paused site shows no block counts");
+    assert.equal(await loaded(site), true, "paused site loads its ads");
+    assert.match(await waitForTitle(worker, siteTab, "Paused on this site"), /turn blocking back on/);
+    await setup.waitForFunction(() => document.querySelector("#paused-sites").textContent.startsWith("othernews.test"));
+    await afterLoad(other, () => other.reload());
+    assert.equal(await loaded(other), false, "negative control: other sites stay filtered while one is paused");
+    await afterLoad(site, () => panelEval(`document.querySelector("#site-switch").click(), true`));
+    assert.equal(await loaded(site), false, "resuming blocks again");
+    await waitPanel((v) => v.checked === "true" && v.total === "1 request blocked on this page", "switch on");
+    assert.deepEqual(await setup.evaluate(async () => (await chrome.storage.local.get("settings")).settings.pausedSites), []);
+    await setup.waitForFunction(() => document.querySelector("#paused-sites").textContent.startsWith("None."));
+
+    // Settings > Paused sites turns blocking back on; the panel and the tooltip follow without a panel click.
+    await afterLoad(site, () => panelEval(`document.querySelector("#site-switch").click(), true`));
+    await waitPanel((v) => v.checked === "false", "paused again");
+    const resume = '#paused-sites button[aria-label="Turn blocking back on for othernews.test"]';
+    await setup.waitForSelector(resume, { state: "attached" });
+    await setup.evaluate((selector) => document.querySelector(selector).click(), resume);
+    await setup.waitForFunction(() => document.querySelector("#paused-status").textContent.startsWith("Blocking is on again for othernews.test"));
+    await waitPanel((v) => v.checked === "true", "panel follows a resume from Settings");
+    assert.doesNotMatch(await worker.evaluate((id) => chrome.action.getTitle({ tabId: id }), siteTab), /Paused/);
+    await afterLoad(site, () => site.reload());
+    assert.equal(await loaded(site), false, "a site resumed from Settings is filtered again");
+    assert.deepEqual(await setup.evaluate(async () => (await chrome.storage.local.get("settings")).settings.pausedSites), []);
+    await browserSession.detach();
+    console.log("PASS real side panel with site access: live counts after navigation and worker restart, allow/undo, site switch, Settings sync and resume, tab guard");
+  } finally {
+    await live.close();
   }
   if (process.argv.includes("--benchmark")) resources = await localResources(scratch);
   const map = resources ? `MAP *:443 127.0.0.1:${resources.address().port},` : "";
@@ -201,7 +392,7 @@ try {
   await extensionPage.check("#panelCount");
   await saveOptions();
   for (const menu of menuIds) assert.ok(await menuExists(worker, menu));
-  assert.match(await waitForTitle(worker, tabId, "Right-click the shield"), /what the shield caught/);
+  assert.match(await waitForTitle(worker, tabId, "Right-click it and choose StanBlocksAds"), /blocked on this page/);
   const configured = await extensionPage.evaluate(async () =>
     (await chrome.runtime.sendMessage({ type: "GET_STATE" })).settings);
   assert.equal(configured.preset, "strict", "first-run settings should persist the chosen preset");
@@ -305,6 +496,16 @@ try {
   await page.reload();
   await page.evaluate(() => document.body.insertAdjacentHTML("beforeend", '<p class="local-rule">Late item</p>'));
   await page.waitForFunction(() => getComputedStyle(document.querySelector(".local-rule")).display === "none");
+  // A saved hide covers the site's subdomains, but no other site. Page cleanup must have run before each check.
+  const nearby = await context.newPage();
+  for (const [host, display] of [["www.news.test", "none"], ["othernews.test", "block"]]) {
+    await nearby.goto(`http://${host}:${address.port}/`);
+    await nearby.waitForFunction(() => getComputedStyle(document.querySelector(".ad-slot")).display === "none");
+    await nearby.evaluate(() => document.body.insertAdjacentHTML("beforeend", '<p class="local-rule">Late item</p>'));
+    await delay(300);
+    assert.equal(await nearby.locator(".local-rule").evaluate((node) => getComputedStyle(node).display), display, host);
+  }
+  await nearby.close();
   await extensionPage.fill("#rules", "||bad.test^$unknown");
   await extensionPage.click("#save-rules");
   await extensionPage.waitForFunction(() => document.querySelector("#rule-status").textContent.includes("not saved"));
@@ -313,6 +514,29 @@ try {
   await extensionPage.fill("#rules", "");
   await extensionPage.click("#save-rules");
   await extensionPage.waitForFunction(() => document.querySelector("#rule-status").textContent.includes("0 rules saved"));
+  // Settings follows rules saved elsewhere (the panel, another window) but never replaces unsaved edits.
+  const saveElsewhere = (customFilters) => extensionPage.evaluate(async (filters) => {
+    const { settings } = await chrome.runtime.sendMessage({ type: "GET_STATE" });
+    const response = await chrome.runtime.sendMessage({ type: "SAVE_SETTINGS", settings: { ...settings, customFilters: filters } });
+    if (!response?.ok) throw new Error(response?.error);
+  }, customFilters);
+  const secondSettings = await context.newPage();
+  await secondSettings.goto(extensionPage.url());
+  await secondSettings.waitForFunction(() => document.querySelector("#rules").value === "");
+  await saveElsewhere("||elsewhere.test^");
+  for (const view of [extensionPage, secondSettings]) await view.waitForFunction(() => document.querySelector("#rules").value === "||elsewhere.test^");
+  await secondSettings.getByRole("link", { name: "My rules" }).click();
+  await secondSettings.locator("#editor > summary").click();
+  await secondSettings.fill("#rules", "||draft.test^");
+  await saveElsewhere("||elsewhere2.test^");
+  await secondSettings.waitForFunction(() => document.querySelector("#rule-status").textContent.includes("changed in the side panel or another window"));
+  assert.equal(await secondSettings.inputValue("#rules"), "||draft.test^", "unsaved edits stay on screen");
+  await secondSettings.click("#save-rules");
+  await secondSettings.waitForFunction(() => document.querySelector("#rule-status").textContent.startsWith("Rules not saved: Rules changed elsewhere"));
+  assert.match(await secondSettings.evaluate(async () => (await chrome.storage.local.get("settings")).settings.customFilters), /elsewhere2/);
+  await secondSettings.close();
+  await saveElsewhere("");
+  await extensionPage.waitForFunction(() => document.querySelector("#rules").value === "");
 
   const secondTab = await context.newPage();
   await secondTab.goto(`${origin}/control`);
@@ -323,14 +547,14 @@ try {
   panelPage.on("dialog", (dialog) => dialog.accept());
   await panelPage.locator("#breakdown").waitFor();
   assert.equal(await panelPage.textContent("#threats-count"), "Off");
-  await panelPage.getByRole("button", { name: "Pause this site" }).click();
-  await panelPage.getByRole("button", { name: "Resume this site" }).waitFor();
+  await panelPage.getByRole("switch", { name: "Blocking on this site" }).click();
+  await panelPage.getByRole("switch", { name: "Paused on this site" }).waitFor();
   await page.waitForLoadState();
   assert.ok(await page.locator(".ad-slot").isVisible());
   assert.ok(await panelPage.locator("#pick").isDisabled());
-  assert.match(await waitForTitle(worker, tabId, "Filtering paused"), /Resume this site/);
-  await panelPage.getByRole("button", { name: "Resume this site" }).click();
-  await panelPage.getByRole("button", { name: "Pause this site" }).waitFor();
+  assert.match(await waitForTitle(worker, tabId, "Paused on this site"), /turn blocking back on/);
+  await panelPage.getByRole("switch", { name: "Paused on this site" }).click();
+  await panelPage.getByRole("switch", { name: "Blocking on this site" }).waitFor();
   await page.waitForFunction(() => getComputedStyle(document.querySelector(".ad-slot")).display === "none");
   await page.locator(".sba-e2e-target").click({ button: "right" });
   const picked = await panelPage.evaluate(async (id) => {
@@ -355,7 +579,7 @@ try {
   await page.locator(".sba-e2e-target").waitFor({ state: "hidden" });
   await panelPage.click("#stop-pick");
   await page.locator(".sba-e2e-target").waitFor({ state: "visible" });
-  await panelPage.getByRole("button", { name: "Pick on page" }).click();
+  await panelPage.getByRole("button", { name: "Pick an ad" }).click();
   await panelPage.waitForFunction(() =>
     document.getElementById("status")?.textContent?.includes("Click an item on the page"),
   );
@@ -392,7 +616,7 @@ try {
   const framedTabId = await worker.evaluate(async (url) => (await chrome.tabs.query({ url })).at(0)?.id, `${origin}/framed`);
   const framedPanel = await context.newPage();
   await framedPanel.goto(`chrome-extension://${extensionId}/panel.html?tabId=${framedTabId}`);
-  await framedPanel.getByRole("button", { name: "Pick on page" }).click();
+  await framedPanel.getByRole("button", { name: "Pick an ad" }).click();
   await framedPanel.waitForFunction(() => document.querySelector("#status").textContent.includes("Click an item"));
   await framed.bringToFront();
   await framed.locator("#content").hover();
@@ -426,17 +650,63 @@ try {
   await framedPanel.click("#stop-pick");
   await framed.waitForFunction(() => getComputedStyle(document.querySelector(".sticky-strip iframe")).pointerEvents === "auto");
   await framed.bringToFront();
-  await framed.mouse.click(...stripPoint);
-  for (let attempt = 0; !stripClicks && attempt < 20; attempt++) await framed.waitForTimeout(100);
+  // Chrome routes a click to a cross-site frame using the last composited hit-test data; let a
+  // fresh frame render after the style change, and retry if the first click was routed stale.
+  for (let attempt = 0; !stripClicks && attempt < 3; attempt++) {
+    await framed.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    await framed.mouse.click(...stripPoint);
+    for (let wait = 0; !stripClicks && wait < 10; wait++) await framed.waitForTimeout(100);
+  }
   assert.equal(stripClicks, 1, "frames are clickable again once picking stops");
+  assert.equal(await framedPanel.inputValue("#selector"), "", "the stopped picker did not capture the click");
   await framedPanel.close();
   await framed.close();
 
+  // Container and Narrow stay on the picked card; a new pick never inherits the previous ad server.
+  const cards = await context.newPage();
+  await cards.goto(`${origin}/cards`);
+  const cardsTab = await worker.evaluate(async (url) => (await chrome.tabs.query({ url })).at(0)?.id, `${origin}/cards`);
+  const cardsPanel = await context.newPage();
+  await cardsPanel.goto(`chrome-extension://${extensionId}/panel.html?tabId=${cardsTab}`);
+  const pickOn = async (selector) => {
+    await cardsPanel.getByRole("button", { name: "Pick an ad" }).click();
+    await cardsPanel.waitForFunction(() => document.querySelector("#status").textContent.includes("Click an item"));
+    await cards.bringToFront();
+    await cards.locator(selector).click();
+    await cardsPanel.waitForFunction(() => document.querySelector("#selector").value);
+    assert.match(await cardsPanel.textContent("#status"), /^Selection ready/);
+  };
+  await pickOn("#banner");
+  assert.equal(await cardsPanel.inputValue("#hostname"), "cdn.test", "picking an image fills in its server");
+  await cardsPanel.click("#stop-pick");
+  await pickOn("#promo");
+  assert.equal(await cardsPanel.inputValue("#selector"), "#promo");
+  assert.equal(await cardsPanel.inputValue("#hostname"), "", "a text pick clears the server inferred from the image");
+  assert.equal(await cardsPanel.textContent("#network-summary"), "Enter the ad server to continue.");
+  await cardsPanel.click("#wider");
+  await cardsPanel.waitForFunction(() => document.querySelector("#selector").value !== "#promo");
+  assert.equal(await cardsPanel.textContent("#matches"), "1 matching element");
+  await cardsPanel.click("#before-after");
+  await cards.locator(".card").nth(1).waitFor({ state: "hidden" });
+  assert.ok(await cards.locator(".card").first().isVisible(), "negative control: the real story stays visible");
+  await cardsPanel.click("#narrower");
+  await cardsPanel.waitForFunction(() => document.querySelector("#selector").value === "#promo");
+  await cards.locator(".card").nth(1).waitFor({ state: "visible" });
+  await cardsPanel.click("#stop-pick");
+  await cardsPanel.close();
+  await cards.close();
+
   await panelPage.locator("#network summary").click();
+  assert.ok(await panelPage.locator("#test-network").isDisabled(), "no server, nothing to try");
+  await panelPage.locator("#hostname").fill("ads.test/");
+  assert.match(await panelPage.textContent("#network-summary"), /Use only the server name/);
+  assert.ok(await panelPage.locator("#test-network").isDisabled());
   await panelPage.locator("#hostname").fill("ads.test");
+  assert.equal(await panelPage.textContent("#network-summary"), "Blocks images from ads.test on news.test.");
+  assert.ok(await panelPage.locator("#save-network").isHidden(), "Keep appears only after a try");
   const beforeTest = imageRequests;
   const blockedImage = page.waitForEvent("requestfailed", (r) => r.url().endsWith("/pixel.png"));
-  await panelPage.getByRole("button", { name: "Test and reload this tab" }).click();
+  await panelPage.getByRole("button", { name: "Try it: reload this tab" }).click();
   assert.equal((await blockedImage).failure().errorText, "net::ERR_BLOCKED_BY_CLIENT");
   await secondTab.reload();
   assert.equal(imageRequests, beforeTest + 1, "same-site control tab should load its image");
@@ -454,10 +724,13 @@ try {
   for (let attempt = 0; await panelPage.locator("#save-network").isDisabled() && attempt < 20; attempt++) {
     await page.waitForTimeout(100);
   }
-  await panelPage.locator("#save-network").click();
+  assert.ok(await panelPage.locator("#tried-question").isVisible());
+  assert.equal(await panelPage.textContent("#cancel-network"), "Discard");
+  await panelPage.getByRole("button", { name: "Keep blocking on news.test" }).click();
   await panelPage.waitForFunction(() =>
-    document.getElementById("status")?.textContent?.includes("Network rule saved"),
+    document.getElementById("status")?.textContent?.includes("Now blocking images from ads.test on news.test in every tab"),
   );
+  assert.ok(await panelPage.locator("#test-network").isVisible(), "the form is ready for another source");
   const savedRules = await extensionPage.evaluate(() => chrome.declarativeNetRequest.getDynamicRules());
   assert.ok(savedRules.some((rule) => rule.condition.urlFilter === "||ads.test^"),
     "saving the tested filter should create a persistent dynamic rule");
@@ -478,12 +751,11 @@ try {
   await page.evaluate((port) => { document.querySelector("#pixel").src = `http://ads.test:${port}/count.png`; }, address.port);
   assert.equal((await countFailure).failure().errorText, "net::ERR_BLOCKED_BY_CLIENT");
   assert.equal(await customHits(), baseline + 1, "Chrome attributed one new block to the selected tab");
-  await panelPage.click("#refresh-count");
-  await panelPage.waitForFunction(() => !document.querySelector("#refresh-count").disabled);
+  await panelPage.waitForFunction(() => /^\d+ requests? blocked on this page$/.test(document.querySelector("#total").textContent) &&
+    [...document.querySelectorAll("#sources .host")].some((n) => n.textContent === "ads.test"));
   assert.ok(await panelPage.locator("#breakdown").isVisible(), await panelPage.innerText("#blocked"));
-  assert.equal(await panelPage.textContent("#other-count"), String(baseline + 1), await panelPage.innerText("#blocked"));
-  const tooltip = await waitForTitle(worker, tabId, `Other: ${baseline + 1}\n`);
-  assert.match(tooltip, /blocked at last check/);
+  const tooltip = await waitForTitle(worker, tabId, "Most from ads.test");
+  assert.match(tooltip, /news\.test\n\d+ requests? blocked on this page\nMost from ads\.test \(\d+\)/);
   const other = await context.newPage();
   await other.goto(`http://other.test:${address.port}/`);
   assert.equal(imageRequests, savedBefore + 1, "the saved block must not affect unrelated sites");
@@ -528,6 +800,13 @@ try {
   await video.waitForFunction(() => document.querySelector("#skip").textContent === "1");
   await video.evaluate(() => document.body.append(document.createElement("div")));
   assert.equal(await video.textContent("#skip"), "1");
+  // YouTube's newer player names the button .ytp-skip-ad-button.
+  await video.evaluate(() => {
+    document.querySelector("#skip").remove();
+    document.querySelector(".html5-video-player").insertAdjacentHTML("beforeend",
+      '<button id="skip-new" class="ytp-skip-ad-button" onclick="this.textContent=Number(this.textContent)+1">0</button>');
+  });
+  await video.waitForFunction(() => document.querySelector("#skip-new").textContent === "1");
   assert.equal(await video.textContent("#outside"), "Outside");
   assert.equal(await video.textContent("#play"), "Play");
   assert.ok(await video.locator("video").isVisible());

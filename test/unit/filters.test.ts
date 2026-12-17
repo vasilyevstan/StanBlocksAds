@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { convertFilters, cosmeticsForHost, packNetworkRules } from "../../src/shared/filters.js";
+import { convertFilters, cosmeticsForHost, networkPath, packNetworkRules } from "../../src/shared/filters.js";
 import { compileList } from "../../src/background/subscriptions.js";
 import { subscriptionURL } from "../../src/shared/sources.js";
 import { countBlocks, numberRules } from "../../src/shared/stats.js";
@@ -22,6 +22,15 @@ describe("filter conversion", () => {
     expect(parsed.lineErrors).toEqual([]);
     expect(parsed.network.map((r) => r.condition.urlFilter)).toEqual(["http://ads.test/files/", "||safe.test^"]);
     expect(cosmeticsForHost(parsed.cosmetic, "news.test")).toEqual([rule]);
+  });
+
+  it("rejects cosmetic rules that would hide the page root or body, even inside a group", () => {
+    for (const selector of ["html,body", "body, .ad", ".ad ,html", ":root", "*"]) {
+      expect(convertFilters(`news.test##${selector}`).lineErrors, selector).toHaveLength(1);
+    }
+    const kept = convertFilters('news.test##.card, .sponsor\nnews.test##body > .ad\nnews.test##[title="a, body"]');
+    expect(kept.lineErrors).toEqual([]);
+    expect(kept.cosmetic).toHaveLength(3);
   });
 
   it("skips unsupported Chrome host wildcards and imports only narrow exceptions from advertising allowlists", () => {
@@ -116,6 +125,18 @@ describe("filter conversion", () => {
     expect(cosmeticsForHost(rules, "news.example")).toEqual([".ad-slot"]);
     expect(cosmeticsForHost(rules, "other.example")).toEqual([]);
     expect(cosmeticsForHost(rules, "blog.news.example")).toEqual([".ad-slot"]);
+  });
+
+  it("keeps native :has() only on named sites, where Chrome evaluates it for those pages alone", () => {
+    const result = convertFilters("news.test##.rail:has(> .ad)\n##.rail:has(> .ad)\n~news.test##.rail:has(> .ad)");
+    expect(result.cosmetic.map((rule) => rule.include)).toEqual([["news.test"]]);
+    expect(result.skipped.unsupported_cosmetic).toBe(2);
+    expect(cosmeticsForHost(result.cosmetic, "www.news.test")).toContain(".rail:has(> .ad)");
+  });
+
+  it("accepts CDN path characters for a tested network rule but never filter syntax or a query", () => {
+    for (const path of ["/", "/ads/300x250.png", "/c/@v2/a+b~c;d=1/", "/%E2%82%AC/x"]) expect(networkPath.test(path), path).toBe(true);
+    for (const path of ["ads", "/a?b", "/a#b", "/a*b", "/a^", "/a|b", "/$image", "/a b"]) expect(networkPath.test(path), path).toBe(false);
   });
 
   it("counts unsupported and unsafe cosmetic selectors", () => {

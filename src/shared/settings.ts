@@ -59,6 +59,12 @@ export const DEFAULT_SETTINGS: Settings = {
   },
 };
 
+// The stored pause covering a host, most specific first, so resuming never drops a broader pause silently.
+export function pausedEntry(settings: Settings, hostname: string): string | undefined {
+  return settings.pausedSites.filter((site) => domainMatches(hostname, site))
+    .sort((a, b) => b.length - a.length)[0];
+}
+
 export async function getSettings(): Promise<Settings> {
   const { settings } = await chrome.storage.local.get("settings");
   const saved = settings as Partial<Settings> | undefined;
@@ -91,7 +97,9 @@ export function siteExcluded(settings: Settings, url: URL): boolean {
     const line = raw.trim();
     const site = line.match(/^@@\|\|([a-z0-9.-]+)(?:\^|\/\*\^?)\$document$/i)?.[1];
     if (site) return matches(site.toLowerCase());
-    const exact = line.match(/^@@\|(https?:\/\/[^|]+)\|\$document$/)?.[1];
-    return exact !== undefined && url.href.split("#")[0].toLowerCase() === exact.toLowerCase();
+    const exact = line.match(/^@@\|(https?:\/\/[^|]+)\|\$document(,match-case)?$/);
+    if (!exact) return false;
+    const href = url.href.split("#")[0];
+    return exact[2] ? href === exact[1] : href.toLowerCase() === exact[1].toLowerCase();
   });
 }

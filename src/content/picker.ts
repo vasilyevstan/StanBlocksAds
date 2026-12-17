@@ -1,4 +1,4 @@
-import "./editor-bridge.js";
+import { resetTrail, selectorFor } from "./editor-bridge.js";
 import { validUserSelector } from "../ui/selectors.js";
 
 let active = false;
@@ -7,18 +7,6 @@ let savedStyle: HTMLStyleElement | undefined;
 let hovered: Element | undefined;
 let frameStyle: HTMLStyleElement | undefined;
 const probe = "data-sba-frame-probe";
-
-function selectorFor(element: Element): string {
-  // Ad and paywall scripts give their frames a new random id on every load.
-  if (element.id && !(element instanceof HTMLIFrameElement) && !/\d{4,}/.test(element.id)) return `#${CSS.escape(element.id)}`;
-  const classes = [...element.classList].filter((c) => !/\d{4,}/.test(c)).slice(0, 2);
-  const piece = `${element.tagName.toLowerCase()}${classes.map((c) => `.${CSS.escape(c)}`).join("")}`;
-  const parent = element.parentElement;
-  if (!parent) return piece;
-  const siblings = [...parent.children].filter((s) => s.matches(piece));
-  const sameTypeIndex = [...parent.children].filter((s) => s.tagName === element.tagName).indexOf(element) + 1;
-  return `${parent === document.body ? "" : `${selectorFor(parent)} > `}${piece}${siblings.length > 1 ? `:nth-of-type(${sameTypeIndex})` : ""}`;
-}
 
 // While picking, frames ignore the pointer so events reach this page; find the frame under it.
 function frameAt(x: number, y: number): HTMLIFrameElement | undefined {
@@ -61,6 +49,7 @@ function onClick(event: MouseEvent): void {
 }
 
 function select(target: Element) {
+  resetTrail();
   const selector = selectorFor(target);
   const source = target instanceof HTMLImageElement ? target.currentSrc :
     target instanceof HTMLIFrameElement ? target.src : "";
@@ -89,7 +78,10 @@ function stopPicker(): void {
 }
 
 function onKey(event: KeyboardEvent): void {
-  if (event.key === "Escape") stopPicker();
+  if (event.key === "Escape") {
+    stopPicker();
+    void chrome.runtime.sendMessage({ type: "PICKER_CANCELLED", tabId: -1 }).catch(() => undefined);
+  }
   if (event.key === "Enter" && hovered) {
     event.preventDefault();
     event.stopImmediatePropagation();

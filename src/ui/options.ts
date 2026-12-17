@@ -7,7 +7,7 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 const presets: { id: Preset; title: string; detail: string }[] = [
   { id: "conservative", title: "Conservative", detail: "Block ad requests without changing page layouts." },
   { id: "balanced", title: "Balanced", detail: "Block ads and trackers. Hide leftover ad spaces." },
-  { id: "strict", title: "Strict", detail: "Also hide cookie banners and some YouTube ads. May break sites." },
+  { id: "strict", title: "Strict", detail: "Also hide many cookie banners and some YouTube ads. May break sites." },
 ];
 let settings: Awaited<ReturnType<typeof getSettings>>;
 const text = (id: string) => $<HTMLTextAreaElement>(id);
@@ -15,7 +15,7 @@ const control = (id: string) => $<HTMLInputElement>(id);
 const groups = {
   extras: { summaries: "Google AI overviews", distractions: "Pop-ups and floating video ads" },
   controls: { badge: "Show the blocked count on the shield", panelCount: "Show per-tab statistics in the panel",
-    contextMenu: "Add “Block this ad” to the right-click menu" },
+    contextMenu: "Add StanBlocksAds to the right-click menu: block, allow, pause" },
   updates: { automatic: "Update lists daily" },
   developer: { devtools: "Page controls in DevTools", debug: "Debug console counts" },
 };
@@ -23,6 +23,18 @@ const pageOrigins = ["http://*/*", "https://*/*"];
 let pageAccess = false;
 let protectionDirty = false;
 let rulesDirty = false;
+let pendingSaves = 0;
+const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
+const protectionOf = (value: Settings) =>
+  JSON.stringify([value.preset, value.lists, value.features, { ...value.controls, automatic: false }]);
+const rulesOf = (value: Settings) =>
+  JSON.stringify([value.customFilters, value.disabledFilters, value.onlySites, value.customCosmetic, value.importedCosmetic]);
+
+// Track this page's own writes so they are not mistaken for changes made elsewhere.
+async function save(next: Settings) {
+  pendingSaves++;
+  try { await saveSettings(next); } finally { pendingSaves--; }
+}
 
 function markRulesChanged() {
   rulesDirty = true;
@@ -54,6 +66,21 @@ function status(id: string, message: string, error = false) {
 }
 
 function render(): void {
+  renderProtection();
+  renderRules();
+}
+
+function renderRules(): void {
+  text("rules").value = settings.customFilters;
+  text("disabled").value = settings.disabledFilters;
+  text("only").value = settings.onlySites.join("\n");
+  savedVisual = JSON.stringify(settings.customCosmetic);
+  summary();
+  renderSaved();
+  renderPaused();
+}
+
+function renderProtection(): void {
   $("presets").innerHTML = presets.map((preset) =>
     `<label class="preset"><input type="radio" name="preset" value="${preset.id}" ${settings.preset === preset.id ? "checked" : ""}><span><strong>${preset.title}</strong><span>${preset.detail}</span></span></label>`,
   ).join("");
@@ -70,12 +97,8 @@ function render(): void {
     $(id).innerHTML = Object.entries(entries).map(([key, label]) =>
       `<label><input type="checkbox" id="${key}" data-control ${settings.controls[key as keyof Settings["controls"]] ? "checked" : ""}>${label}</label>`).join("");
   }
-  text("rules").value = settings.customFilters;
-  text("disabled").value = settings.disabledFilters;
-  text("only").value = settings.onlySites.join("\n");
   $<HTMLDetailsElement>("tools").open = settings.controls.advanced;
   summary();
-  renderSaved();
   document.querySelectorAll<HTMLInputElement>('input[name="preset"]').forEach((input) => {
     input.addEventListener("change", () => {
       const base = protection(input.value as Preset);
@@ -85,14 +108,6 @@ function render(): void {
       });
     });
   });
-  $("general").addEventListener("change", () => {
-    protectionDirty = true;
-    status("status", "Unsaved changes");
-    summary();
-  });
-  $("customize").addEventListener("input", (event) => {
-    if (event.target instanceof HTMLTextAreaElement) markRulesChanged();
-  });
   control("automatic").onchange = async () => {
     const toggle = control("automatic");
     toggle.disabled = true;
@@ -100,16 +115,93 @@ function render(): void {
       if (toggle.checked) await grantLists(settings);
       const current = await getSettings();
       current.controls.automatic = toggle.checked;
-      await saveSettings(current);
+      await save(current);
       settings.controls.automatic = toggle.checked;
+      settings.revision = current.revision;
       status("list-status", toggle.checked ? "Daily updates are on." : "Daily updates are off.");
     } catch (error) {
       toggle.checked = settings.controls.automatic;
-      status("list-status", `Update schedule unchanged: ${String(error)}`, true);
+      status("list-status", `Update schedule unchanged: ${errorText(error)}`, true);
     } finally { toggle.disabled = false; }
   };
   $<HTMLButtonElement>("save").disabled = false;
 }
+$("general").addEventListener("change", () => {
+  protectionDirty = true;
+  status("status", "Unsaved changes");
+  summary();
+});
+$("customize").addEventListener("input", (event) => {
+  if (event.target instanceof HTMLTextAreaElement) markRulesChanged();
+});
+
+function renderPaused() {
+  const list = $("paused-sites");
+  list.replaceChildren();
+  if (!settings.pausedSites.length) {
+    list.textContent = "None. To pause a site, click the shield on it and turn off the switch.";
+    return;
+  }
+  for (const site of settings.pausedSites) {
+    const row = document.createElement("div");
+    row.className = "row";
+    const name = document.createElement("span");
+    name.textContent = site;
+    const resume = document.createElement("button");
+    resume.type = "button";
+    resume.textContent = "Turn blocking back on";
+    resume.setAttribute("aria-label", `Turn blocking back on for ${site}`);
+    resume.onclick = async () => {
+      resume.disabled = true;
+      pendingSaves++;
+      try {
+        const result = await chrome.runtime.sendMessage({ type: "RESUME_SITE", site });
+        if (!result?.ok) throw new Error(result?.error ?? "Could not change this site.");
+        settings.pausedSites = settings.pausedSites.filter((entry) => entry !== site);
+        settings.revision = result.revision;
+        renderPaused();
+        status("paused-status", `Blocking is on again for ${site}. Reload its open pages to apply it.`);
+      } catch (error) {
+        resume.disabled = false;
+        status("paused-status", `Still paused: ${errorText(error)}`, true);
+      } finally { pendingSaves--; }
+    };
+    row.append(name, resume);
+    list.append(row);
+  }
+}
+
+// The side panel and other Settings windows save too. Follow their changes, but never replace unsaved edits.
+chrome.storage.onChanged.addListener((changes, area) => {
+  const incoming = changes.settings?.newValue as Settings | undefined;
+  if (area !== "local" || !incoming || !settings || pendingSaves || incoming.revision === settings.revision) return;
+  void getSettings().then((latest) => {
+    if (rulesOf(latest) !== rulesOf(settings)) {
+      if (rulesDirty) {
+        status("rule-status", "Your rules were changed in the side panel or another window. Copy your unsaved edits, then reload Settings.", true);
+      } else {
+        Object.assign(settings, { customFilters: latest.customFilters, disabledFilters: latest.disabledFilters,
+          onlySites: latest.onlySites, customCosmetic: latest.customCosmetic, importedCosmetic: latest.importedCosmetic });
+        renderRules();
+      }
+    }
+    if (protectionOf(latest) !== protectionOf(settings)) {
+      if (protectionDirty) {
+        status("status", "Protection was changed in another window. Reload Settings, then make your change again.", true);
+      } else {
+        Object.assign(settings, { preset: latest.preset, lists: latest.lists, features: latest.features, controls: latest.controls });
+        renderProtection();
+      }
+    }
+    settings.controls.automatic = latest.controls.automatic;
+    if (document.getElementById("automatic")) control("automatic").checked = latest.controls.automatic;
+    settings.subscriptions = latest.subscriptions;
+    settings.pausedSites = latest.pausedSites;
+    settings.revision = latest.revision;
+    renderPaused();
+    void renderLists();
+  }).catch((error: unknown) => console.error("Could not refresh settings:", error));
+});
 
 function renderSaved() {
   const savedRules = $("saved-rules");
@@ -173,32 +265,54 @@ $("save").addEventListener("click", async () => {
       }
     }
     const current = await getSettings();
+    // Never write this window's older view of protection over a newer save from another window.
+    if (protectionOf(current) !== protectionOf(settings)) {
+      throw new Error("Protection was changed in another window. Reload Settings, then make your change again.");
+    }
     next.controls.automatic = current.controls.automatic;
     const updated = { ...current, setupComplete: true, lists: next.lists, features: next.features, controls: next.controls, preset: next.preset };
-    await saveSettings(updated);
-    Object.assign(settings, { lists: updated.lists, features: updated.features, controls: updated.controls, preset: updated.preset });
+    await save(updated);
+    Object.assign(settings, { lists: updated.lists, features: updated.features, controls: updated.controls,
+      preset: updated.preset, revision: updated.revision });
     protectionDirty = false;
     await renderLists();
     status("status", declined ? "Settings saved. Page access declined. Network filters still apply." : settings.features.cosmetic
       ? "Settings saved on this device. Reload open pages to apply page-cleanup changes."
       : "Settings saved on this device. Page cleanup is off.");
   } catch (error) {
-    status("status", `Could not save settings: ${String(error)}`, true);
+    status("status", `Could not save settings: ${errorText(error)}`, true);
   } finally {
     $("save").removeAttribute("disabled");
   }
 });
 
+// Check and Save share one validation so Check never approves what Save rejects.
+function rulesProblem(conversion: ReturnType<typeof convertFilters>): string | undefined {
+  if (conversion.lineErrors.length) {
+    return `Correct unsupported lines: ${conversion.lineErrors.slice(0, 5).map((error) => `${error.reason}: ${error.line}`).join(" | ")}`;
+  }
+  if (conversion.cosmetic.some((rule) => !rule.include.length || rule.exception || rule.exclude.length)) {
+    return "Use explicit hostnames for cosmetic rules, such as news.example##.ad. Exceptions and exclusions are not supported here.";
+  }
+  if (text("only").value.toLowerCase().split(/\s+/).filter(Boolean).some((site) => !domain.test(site))) {
+    return "Under Block only on selected domains, use domain names only, without paths or protocols.";
+  }
+  return undefined;
+}
+
 $("preview-rules").addEventListener("click", () => {
   const conversion = convertFilters(($("rules") as HTMLTextAreaElement).value);
+  const problem = rulesProblem(conversion);
+  if (problem) return status("rule-status", `These rules cannot be saved yet. ${problem}`, true);
   const unsupported = Object.entries(conversion.skipped).map(([reason, count]) => `${reason}: ${count}`).join(", ");
-  status("rule-status", `${conversion.network.length} network and ${conversion.cosmetic.length} cosmetic rules parsed.${unsupported ? ` Not imported: ${unsupported}.` : ""}`, !!conversion.lineErrors.length);
+  status("rule-status", `${conversion.network.length} network and ${conversion.cosmetic.length} cosmetic rules parsed.${unsupported ? ` Not imported: ${unsupported}.` : ""}`);
 });
 
 async function saveRules() {
   const conversion = convertFilters(text("rules").value, 100000);
-  if (conversion.lineErrors.length) {
-    $("rule-status").textContent = `Rules not saved. Correct unsupported lines: ${conversion.lineErrors.slice(0, 5).map((error) => `${error.reason}: ${error.line}`).join(" | ")}`;
+  const problem = rulesProblem(conversion);
+  if (problem) {
+    $("rule-status").textContent = `Rules not saved. ${problem}`;
     $("rule-status").classList.add("error");
     return;
   }
@@ -207,34 +321,29 @@ async function saveRules() {
       old.onlySites.join("\n") !== settings.onlySites.join("\n") || JSON.stringify(old.customCosmetic) !== savedVisual) {
     throw new Error("Rules changed elsewhere. Copy any edits, then reload Settings.");
   }
-  if (conversion.cosmetic.some((rule) => !rule.include.length || rule.exception || rule.exclude.length)) {
-    $("rule-status").textContent = "Use explicit hostnames for imported cosmetic filters. Exceptions and exclusions are not supported in imports.";
-    $("rule-status").classList.add("error");
-    return;
-  }
   const newCosmetic = conversion.cosmetic.flatMap((rule) => {
     return rule.include.map((hostname) => ({ hostname, selector: rule.selector }));
   });
-  const origins = [...new Set(newCosmetic.flatMap(({ hostname }) => [`https://${hostname}/*`, `http://${hostname}/*`]))];
+  const origins = [...new Set(newCosmetic.flatMap(({ hostname }) => [`https://*.${hostname}/*`, `http://*.${hostname}/*`]))];
   if (origins.length && !await chrome.permissions.request({ origins })) {
     $("rule-status").textContent = "Site access was not granted; the imported rules were not saved.";
     $("rule-status").classList.add("error");
     return;
   }
   const onlySites = [...new Set(text("only").value.toLowerCase().split(/\s+/).filter(Boolean))];
-  if (onlySites.some((site) => !domain.test(site))) throw new Error("Use domain names only, without paths or protocols.");
   const next = { ...old, onlySites, customFilters: text("rules").value, importedCosmetic: newCosmetic,
     customCosmetic: settings.customCosmetic, disabledFilters: text("disabled").value };
-  await saveSettings(next);
+  await save(next);
   settings = next;
   savedVisual = JSON.stringify(settings.customCosmetic);
+  renderPaused();
   rulesDirty = false;
   summary();
   status("rule-status", `${conversion.network.length + newCosmetic.length} rules saved locally. Reload open pages to apply.`);
 }
 $("save-rules").addEventListener("click", () => {
   status("rule-status", "Saving…");
-  void saveRules().catch((error: unknown) => status("rule-status", `Rules not saved: ${String(error)}`, true));
+  void saveRules().catch((error: unknown) => status("rule-status", `Rules not saved: ${errorText(error)}`, true));
 });
 
 function append(id: string, lines: string) {
@@ -258,7 +367,7 @@ control("import").onchange = async () => {
   const file = control("import").files?.[0];
   if (!file) return;
   try { append("rules", await file.text()); }
-  catch (error) { status("rule-status", String(error), true); }
+  catch (error) { status("rule-status", errorText(error), true); }
   control("import").value = "";
 };
 const operation = $<HTMLSelectElement>("operation");
@@ -280,9 +389,9 @@ $("append").onclick = () => {
       if (!/^https?:$/.test(url.protocol) || url.username || url.password || /[$|*^#]/.test(target)) {
         throw new Error("Use an HTTP(S) URL without credentials, fragments or filter operators.");
       }
-      append("rules", mode === "page" ? `@@|${url.href}|$document` : `|${url.href}`);
+      append("rules", mode === "page" ? `@@|${url.href}|$document,match-case` : `|${url.href}`);
     }
-  } catch (error) { status("rule-status", String(error), true); }
+  } catch (error) { status("rule-status", errorText(error), true); }
 };
 
 const catalog = $<HTMLSelectElement>("catalog");
@@ -357,7 +466,7 @@ async function changeList(action: string, id = "", input?: string) {
     settings.subscriptions = (await getSettings()).subscriptions;
     await renderLists();
     status("list-status", "Lists applied. Reload open pages for cleanup changes.");
-  } catch (error) { status("list-status", String(error), true); }
+  } catch (error) { status("list-status", errorText(error), true); }
   finally {
     buttons.forEach((b) => b.disabled = false);
     sourceLink();
@@ -404,7 +513,7 @@ void getSettings().then(async (value) => {
   await renderLists();
   const { listError } = await chrome.storage.local.get("listError");
   if (typeof listError === "string") status("list-status", listError, true);
-}).catch((error: unknown) => status("scope", `Settings unavailable: ${String(error)}`, true));
+}).catch((error: unknown) => status("scope", `Settings unavailable: ${errorText(error)}`, true));
 
 const links = document.querySelectorAll<HTMLAnchorElement>("nav a");
 function showSection() {
@@ -422,4 +531,4 @@ void fetch("CREDITS").then((response) => {
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response.text();
 }).then((text) => { $("credits").textContent = text; })
-  .catch((error: unknown) => { $("credits").textContent = `Could not load credits: ${String(error)}`; });
+  .catch((error: unknown) => { $("credits").textContent = `Could not load credits: ${errorText(error)}`; });

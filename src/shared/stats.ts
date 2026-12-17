@@ -34,3 +34,31 @@ export function countBlocks(matches: chrome.declarativeNetRequest.MatchedRuleInf
   }
   return counts;
 }
+
+export type BlockedSource = { host: string; type: string; frameId: number; count: number };
+export type BlockLog = { total: number; sources: Record<string, BlockedSource> };
+export type BlockedHost = { host: string; count: number; types: string[]; frameIds: number[] };
+
+// Keep only what the panel shows: host, resource type and frame, never paths or query strings.
+export function recordBlock(log: BlockLog, url: string, type: string, frameId: number, cap = 300): void {
+  let host: string;
+  try { host = new URL(url).hostname; } catch { return; }
+  if (!host) return;
+  log.total++;
+  const key = `${host} ${type} ${frameId}`;
+  const source = log.sources[key];
+  if (source) source.count++;
+  else if (Object.keys(log.sources).length < cap) log.sources[key] = { host, type, frameId, count: 1 };
+}
+
+export function blockedHosts(log: BlockLog): BlockedHost[] {
+  const hosts = new Map<string, BlockedHost>();
+  for (const { host, type, frameId, count } of Object.values(log.sources)) {
+    const entry = hosts.get(host) ?? { host, count: 0, types: [], frameIds: [] };
+    entry.count += count;
+    if (!entry.types.includes(type)) entry.types.push(type);
+    if (!entry.frameIds.includes(frameId)) entry.frameIds.push(frameId);
+    hosts.set(host, entry);
+  }
+  return [...hosts.values()].sort((a, b) => b.count - a.count || a.host.localeCompare(b.host));
+}

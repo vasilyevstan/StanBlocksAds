@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_SETTINGS, getSettings, protection, siteExcluded } from "../../src/shared/settings.js";
+import { DEFAULT_SETTINGS, getSettings, pausedEntry, protection, siteExcluded } from "../../src/shared/settings.js";
+import { blockedHosts, recordBlock, type BlockLog } from "../../src/shared/stats.js";
+import { convertFilters } from "../../src/shared/filters.js";
 import { toolbarTitle } from "../../src/shared/toolbar.js";
 import { youtubeEnabled } from "../../src/shared/youtube.js";
 
@@ -22,11 +24,56 @@ describe("shield tooltip", () => {
   it("never advertises unavailable controls or reports blocks on excluded pages", () => {
     const controls = { ...DEFAULT_SETTINGS.controls, contextMenu: false, panelCount: false };
     const title = toolbarTitle(page, { ...DEFAULT_SETTINGS, controls }, one);
-    expect(title).toContain("Pick on page");
+    expect(title).toContain("Pick an ad");
     expect(title).not.toMatch(/Right-click|last check/);
     const skipped = toolbarTitle(page, { ...DEFAULT_SETTINGS, onlySites: ["other.example"] }, one);
     expect(skipped).toContain("My rules");
     expect(skipped).not.toMatch(/Resume|pick|last check/);
+  });
+});
+
+describe("live block log", () => {
+  it("counts every block but keeps only host, type and frame, grouped by host", () => {
+    const log: BlockLog = { total: 0, sources: {} };
+    recordBlock(log, "https://ads.example/banner.png?user=secret", "image", 0);
+    recordBlock(log, "https://ads.example/b.png", "image", 0);
+    recordBlock(log, "https://ads.example/frame", "sub_frame", 7);
+    recordBlock(log, "https://track.example/p", "ping", 0);
+    recordBlock(log, "not a url", "image", 0);
+    expect(log.total).toBe(4);
+    expect(JSON.stringify(log)).not.toMatch(/secret|banner|png/);
+    expect(blockedHosts(log)).toEqual([
+      { host: "ads.example", count: 3, types: ["image", "sub_frame"], frameIds: [0, 7] },
+      { host: "track.example", count: 1, types: ["ping"], frameIds: [0] },
+    ]);
+  });
+
+  it("stops adding sources at the cap but keeps the total exact", () => {
+    const log: BlockLog = { total: 0, sources: {} };
+    for (let i = 0; i < 5; i++) recordBlock(log, `https://h${i}.example/`, "image", 0, 3);
+    recordBlock(log, "https://h0.example/again", "image", 0, 3);
+    expect(log.total).toBe(6);
+    expect(Object.keys(log.sources)).toHaveLength(3);
+    expect(blockedHosts(log)[0]).toMatchObject({ host: "h0.example", count: 2 });
+  });
+
+  it("describes live counts and the top sources in the tooltip without paths", () => {
+    const page = new URL("https://news.example/a?private=1");
+    const title = toolbarTitle(page, DEFAULT_SETTINGS, { total: 3, top: [{ host: "ads.example", count: 2 }, { host: "t.example", count: 1 }] });
+    expect(title).toContain("3 requests blocked on this page\nMost from ads.example (2), t.example (1)");
+    expect(toolbarTitle(page, DEFAULT_SETTINGS, { total: 0, top: [] })).toContain("Nothing blocked on this page yet.");
+    expect(title).not.toMatch(/private|last check/);
+  });
+});
+
+describe("site pause", () => {
+  it("resolves the most specific stored pause so resuming a child never drops the parent silently", () => {
+    const settings = { ...DEFAULT_SETTINGS, pausedSites: ["news.test", "sub.news.test"] };
+    expect(pausedEntry(settings, "sub.news.test")).toBe("sub.news.test");
+    expect(pausedEntry(settings, "deep.sub.news.test")).toBe("sub.news.test");
+    expect(pausedEntry(settings, "other.news.test")).toBe("news.test");
+    expect(pausedEntry(settings, "fakenews.test")).toBeUndefined();
+    expect(toolbarTitle(new URL("https://news.test/"), settings)).toContain("Paused on this site");
   });
 });
 
@@ -40,6 +87,17 @@ describe("local settings", () => {
     expect(exclude("https://example.org/news#top")).toBe(true);
     expect(exclude("https://example.org/news/other")).toBe(false);
     expect(exclude("https://notexample.org/news")).toBe(true);
+  });
+
+  it("matches a case-sensitive exact-page allow exactly, like Chrome, and keeps older rules case-insensitive", () => {
+    const exact = (rule: string, href: string) => siteExcluded({ ...DEFAULT_SETTINGS, customFilters: rule }, new URL(href));
+    const strict = "@@|https://example.org/Story?token=A|$document,match-case";
+    expect(exact(strict, "https://example.org/Story?token=A#top")).toBe(true);
+    expect(exact(strict, "https://example.org/story?token=A")).toBe(false);
+    expect(exact(strict, "https://example.org/Story?token=a")).toBe(false);
+    expect(exact("@@|https://example.org/Story|$document", "https://example.org/story")).toBe(true);
+    const [rule] = convertFilters(strict).network;
+    expect(rule.condition.isUrlFilterCaseSensitive).toBe(true);
   });
 
   it("extends the core levels without overwriting separate controls or private rules", () => {
