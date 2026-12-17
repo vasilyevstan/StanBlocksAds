@@ -306,9 +306,9 @@ async function resetTitle(tabId: number, url?: string) {
   }
 }
 
-chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (changeInfo.status === "loading" || changeInfo.url) {
-    void resetTitle(tabId, changeInfo.url ?? tab.url);
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (changeInfo.status === "loading") {
+    void chrome.action.setTitle({ tabId, title: "Open StanBlocksAds" }).catch(() => undefined);
   }
   if (previewTab === tabId && (changeInfo.status === "complete" || changeInfo.url)) {
     void (async () => {
