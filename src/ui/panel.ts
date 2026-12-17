@@ -161,7 +161,7 @@ async function start(): Promise<void> {
   }
 }
 
-async function pick(context?: { type: string; frame: boolean }) {
+async function pick(context?: { type: string; frame: boolean; frameUrl?: string }) {
   try {
     if (paused) return;
     await chrome.scripting.executeScript({ target: { tabId }, files: ["picker.js"] });

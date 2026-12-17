@@ -260,11 +260,11 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 
 const editors = new Map<number, chrome.runtime.Port>();
-let pendingPick: { tabId: number; frame: boolean; expires: number } | undefined;
+let pendingPick: { tabId: number; frame: boolean; frameUrl?: string; expires: number } | undefined;
 function deliverPick(tabId: number) {
   const editor = editors.get(tabId);
   if (editor && pendingPick?.tabId === tabId && pendingPick.expires > Date.now()) {
-    editor.postMessage({ type: "PICK_CONTEXT", frame: pendingPick.frame });
+    editor.postMessage({ type: "PICK_CONTEXT", frame: pendingPick.frame, frameUrl: pendingPick.frameUrl });
     pendingPick = undefined;
   }
 }
@@ -272,7 +272,8 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   const fromToolbar = info.menuItemId === "pick-on-page";
   if ((!fromToolbar && info.menuItemId !== "block-visible") || !tab?.id) return;
   const tabId = tab.id;
-  pendingPick = { tabId, frame: fromToolbar || Boolean(info.frameId), expires: Date.now() + 10000 };
+  pendingPick = { tabId, frame: fromToolbar || Boolean(info.frameId),
+    frameUrl: !fromToolbar && info.frameId ? info.frameUrl : undefined, expires: Date.now() + 10000 };
   void chrome.sidePanel.open({ tabId }).then(() => deliverPick(tabId))
     .catch(() => { pendingPick = undefined; console.error("Could not open the page controls panel."); });
 });

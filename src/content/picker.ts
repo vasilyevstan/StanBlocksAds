@@ -5,9 +5,12 @@ let active = false;
 let draftStyle: HTMLStyleElement | undefined;
 let savedStyle: HTMLStyleElement | undefined;
 let hovered: Element | undefined;
+let frameStyle: HTMLStyleElement | undefined;
+const probe = "data-sba-frame-probe";
 
 function selectorFor(element: Element): string {
-  if (element.id && !/\d{4,}/.test(element.id)) return `#${CSS.escape(element.id)}`;
+  // Ad and paywall scripts give their frames a new random id on every load.
+  if (element.id && !(element instanceof HTMLIFrameElement) && !/\d{4,}/.test(element.id)) return `#${CSS.escape(element.id)}`;
   const classes = [...element.classList].filter((c) => !/\d{4,}/.test(c)).slice(0, 2);
   const piece = `${element.tagName.toLowerCase()}${classes.map((c) => `.${CSS.escape(c)}`).join("")}`;
   const parent = element.parentElement;
@@ -17,8 +20,25 @@ function selectorFor(element: Element): string {
   return `${parent === document.body ? "" : `${selectorFor(parent)} > `}${piece}${siblings.length > 1 ? `:nth-of-type(${sameTypeIndex})` : ""}`;
 }
 
+// While picking, frames ignore the pointer so events reach this page; find the frame under it.
+function frameAt(x: number, y: number): HTMLIFrameElement | undefined {
+  const frames = [...document.querySelectorAll("iframe")].filter((frame) => {
+    const box = frame.getBoundingClientRect();
+    return x >= box.left && x < box.right && y >= box.top && y < box.bottom;
+  });
+  if (!frames.length) return undefined;
+  for (const frame of frames) frame.setAttribute(probe, "");
+  const hit = document.elementFromPoint(x, y);
+  for (const frame of frames) frame.removeAttribute(probe);
+  return hit instanceof HTMLIFrameElement && frames.includes(hit) ? hit : undefined;
+}
+
+function pointed(event: MouseEvent): EventTarget | null {
+  return frameAt(event.clientX, event.clientY) ?? event.target;
+}
+
 function onMove(event: MouseEvent): void {
-  const target = event.target;
+  const target = pointed(event);
   if (!(target instanceof Element) || target.closest("#stanblocksads-overlay")) return;
   if (hovered) hovered.removeAttribute("data-sba-picker-outline");
   hovered = target;
@@ -33,7 +53,7 @@ function onFocus(event: FocusEvent): void {
 }
 
 function onClick(event: MouseEvent): void {
-  const target = event.target;
+  const target = pointed(event);
   if (!(target instanceof Element) || target.closest("#stanblocksads-overlay")) return;
   event.preventDefault();
   event.stopImmediatePropagation();
@@ -62,6 +82,8 @@ function stopPicker(): void {
   document.removeEventListener("click", onClick, true);
   document.removeEventListener("keydown", onKey, true);
   document.removeEventListener("focusin", onFocus, true);
+  frameStyle?.remove();
+  frameStyle = undefined;
   if (hovered) hovered.removeAttribute("data-sba-picker-outline");
   hovered = undefined;
 }
@@ -91,6 +113,9 @@ function setDraft(selector: string | null, enabled: boolean): number {
 function startPicker(): void {
   if (active) return;
   active = true;
+  frameStyle = document.createElement("style");
+  frameStyle.textContent = `iframe:not([${probe}]){pointer-events:none!important}`;
+  (document.head ?? document.documentElement).append(frameStyle);
   document.addEventListener("mousemove", onMove, true);
   document.addEventListener("click", onClick, true);
   document.addEventListener("keydown", onKey, true);
@@ -102,9 +127,12 @@ if (!singleton.__sbaPickerInstalled) {
   singleton.__sbaPickerInstalled = true;
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
     if (message.type === "PICK_CONTEXT") {
-      const target = singleton.__sbaTarget?.deref();
+      const recorded = singleton.__sbaTarget?.deref();
       delete singleton.__sbaTarget;
-      if (!message.frame && target?.isConnected && target !== document.body && target !== document.documentElement &&
+      // A right-click inside a frame only reaches that frame; select its element when the URL identifies it.
+      const frames = message.frameUrl ? [...document.querySelectorAll("iframe")].filter((frame) => frame.src === message.frameUrl) : [];
+      const target = message.frame ? (frames.length === 1 ? frames[0] : undefined) : recorded;
+      if (target?.isConnected && target !== document.body && target !== document.documentElement &&
           validUserSelector(selectorFor(target))) {
         select(target);
         respond({ selected: true });

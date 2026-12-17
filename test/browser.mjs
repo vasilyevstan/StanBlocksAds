@@ -23,6 +23,7 @@ manifest.permissions.push("declarativeNetRequestFeedback");
 delete manifest.optional_host_permissions;
 await writeFile(manifestPath, JSON.stringify(manifest));
 let imageRequests = 0;
+let stripClicks = 0;
 const server = createServer((request, response) => {
   if (fixtureResponse(request, response)) return;
   if (request.url === "/pixel.png" || request.url === "/count.png") {
@@ -32,6 +33,15 @@ const server = createServer((request, response) => {
     return;
   }
   response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
+  if (request.url === "/framed") {
+    response.end(`<html><body style="margin:0"><main id="content">Framed article</main><div class="sticky-strip" style="position:fixed;left:0;right:0;bottom:0;height:60px;z-index:95"><iframe id="strip-1-ge1X8" src="http://widgets.test:${address?.port ?? 0}/strip" style="border:0;width:100%;height:60px"></iframe></div></body></html>`);
+    return;
+  }
+  if (request.url === "/strip" || request.url === "/strip-clicked") {
+    if (request.url === "/strip-clicked") stripClicks++;
+    response.end(`<html><body style="margin:0"><a id="cta" href="/strip-clicked" style="display:block;height:60px;background:#ffd400">Join</a></body></html>`);
+    return;
+  }
   response.end(`<html><body style="overflow:hidden"><main id="content">Legitimate article</main><article class="sba-e2e-target">Promoted item</article><div id="CookieConsentContainer">Cookie choices</div><div class="ad-slot">Advertisement</div><img id="pixel" src="http://ads.test:${address?.port ?? 0}/pixel.png"></body></html>`);
 });
 await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
@@ -373,6 +383,54 @@ try {
   const cosmeticsAfterUndo = await extensionPage.evaluate(async () =>
     (await chrome.runtime.sendMessage({ type: "GET_STATE" })).settings.customCosmetic);
   assert.equal(cosmeticsAfterUndo.length, 0, "undo removes the saved cosmetic rule");
+
+  // A full-size cross-site frame (like a paywall strip) swallows pointer events unless the picker reroutes them.
+  const framed = await context.newPage();
+  await framed.goto(`${origin}/framed`);
+  const strip = framed.locator(".sticky-strip iframe");
+  await framed.frameLocator(".sticky-strip iframe").locator("#cta").waitFor();
+  const framedTabId = await worker.evaluate(async (url) => (await chrome.tabs.query({ url })).at(0)?.id, `${origin}/framed`);
+  const framedPanel = await context.newPage();
+  await framedPanel.goto(`chrome-extension://${extensionId}/panel.html?tabId=${framedTabId}`);
+  await framedPanel.getByRole("button", { name: "Pick on page" }).click();
+  await framedPanel.waitForFunction(() => document.querySelector("#status").textContent.includes("Click an item"));
+  await framed.bringToFront();
+  await framed.locator("#content").hover();
+  assert.equal(await framed.locator("#content").getAttribute("data-sba-picker-outline"), "1", "ordinary content is still outlined");
+  const stripBox = await strip.boundingBox();
+  const stripPoint = [stripBox.x + stripBox.width / 2, stripBox.y + stripBox.height / 2];
+  await framed.mouse.move(...stripPoint, { steps: 3 });
+  assert.equal(await strip.getAttribute("data-sba-picker-outline"), "1", "hovering a framed ad outlines its frame");
+  assert.equal(await framed.locator("#content").getAttribute("data-sba-picker-outline"), null);
+  await framed.mouse.click(...stripPoint);
+  await framedPanel.waitForFunction(() => document.querySelector("#selector").value);
+  assert.equal(await framedPanel.inputValue("#selector"), "div.sticky-strip > iframe", "frame selectors skip random ids");
+  assert.equal(await framedPanel.textContent("#matches"), "1 matching element");
+  assert.equal(stripClicks, 0, "picking must not click inside the framed ad");
+  await framedPanel.getByRole("button", { name: "Preview hidden" }).click();
+  await strip.waitFor({ state: "hidden" });
+  await framedPanel.getByRole("button", { name: "Show original" }).click();
+  await strip.waitFor({ state: "visible" });
+  await framedPanel.click("#stop-pick");
+  const contextPick = (frameUrl) => framedPanel.evaluate(async ([id, url]) => {
+    await chrome.scripting.executeScript({ target: { tabId: id }, files: ["picker.js"] });
+    return chrome.tabs.sendMessage(id, { type: "PICK_CONTEXT", frame: true, frameUrl: url });
+  }, [framedTabId, frameUrl]);
+  const stripUrl = `http://widgets.test:${address.port}/strip`;
+  assert.equal((await contextPick(stripUrl)).selected, true, "right-clicking inside a frame selects that frame");
+  await framedPanel.waitForFunction(() => document.querySelector("#selector").value === "div.sticky-strip > iframe");
+  await framedPanel.click("#stop-pick");
+  assert.equal((await contextPick(`${stripUrl}?unknown`)).selected, false, "an unmatched frame falls back to picking");
+  const stripPointer = () => strip.evaluate((frame) => getComputedStyle(frame).pointerEvents);
+  assert.equal(await stripPointer(), "none", "frames ignore the pointer while picking");
+  await framedPanel.click("#stop-pick");
+  await framed.waitForFunction(() => getComputedStyle(document.querySelector(".sticky-strip iframe")).pointerEvents === "auto");
+  await framed.bringToFront();
+  await framed.mouse.click(...stripPoint);
+  for (let attempt = 0; !stripClicks && attempt < 20; attempt++) await framed.waitForTimeout(100);
+  assert.equal(stripClicks, 1, "frames are clickable again once picking stops");
+  await framedPanel.close();
+  await framed.close();
 
   await panelPage.locator("#network summary").click();
   await panelPage.locator("#hostname").fill("ads.test");
