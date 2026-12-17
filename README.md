@@ -45,7 +45,9 @@ rollback: replace the files in place and reload. Device settings stay local.
   Check the menu switch under **Protection**, save, then reload open pages.
   The page menu is not for extension options or Chrome internal pages. On permitted pages
   with cleanup enabled, the editor starts with the clicked element. If the
-  target is unavailable, pick it on the page instead. Inspect its selector and match count,
+  target is unavailable, pick it on the page instead. Ads inside frames, such as
+  sticky subscription bars, can be picked too: the picker selects the whole frame
+  and does not click it. Inspect its selector and match count,
   and preview it before saving. A network test is separate, explicit, scoped
   to the current tab, request host, optional path prefix and resource type,
   and reloads that tab. Network previews require Chrome 145 or later.
