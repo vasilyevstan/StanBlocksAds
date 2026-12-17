@@ -4,6 +4,7 @@ import { blockedHosts, recordBlock, type BlockLog } from "../../src/shared/stats
 import { convertFilters } from "../../src/shared/filters.js";
 import { toolbarTitle } from "../../src/shared/toolbar.js";
 import { youtubeEnabled } from "../../src/shared/youtube.js";
+import { tabChange } from "../../src/ui/tab-change.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -138,5 +139,22 @@ describe("local settings", () => {
     expect(settings.features).toEqual({ cosmetic: true, youtube: true });
     expect(settings.pausedSites).toEqual(["news.example"]);
     expect(settings.customFilters).toBe(DEFAULT_SETTINGS.customFilters);
+  });
+});
+
+describe("panel after a tab change", () => {
+  const page = new URL("https://rus.delfi.ee/");
+  it("follows the tab's address when Chrome leaves the new one out of the change", () => {
+    // Seen live: leaving rus.delfi.ee for rus.postimees.ee reported only the old address, then none.
+    expect(tabChange({ status: "loading", url: "https://rus.delfi.ee/" }, "https://rus.postimees.ee/", page)).toEqual({ action: "none" });
+    expect(tabChange({ status: "loading" }, "https://rus.postimees.ee/", page)).toEqual({ action: "reload" });
+    expect(tabChange({ status: "complete" }, "https://rus.delfi.ee/", page)).toEqual({ action: "none" });
+  });
+  it("keeps the panel on the same site and reloads it for another site or a non-web page", () => {
+    expect(tabChange({ url: "https://rus.delfi.ee/news/1" }, undefined, page))
+      .toEqual({ action: "same-site", page: new URL("https://rus.delfi.ee/news/1") });
+    expect(tabChange({ url: "https://www.delfi.ee/" }, undefined, page)).toEqual({ action: "reload" });
+    expect(tabChange({ url: "chrome://newtab/" }, undefined, page)).toEqual({ action: "reload" });
+    expect(tabChange({ status: "loading" }, undefined, page)).toEqual({ action: "none" });
   });
 });

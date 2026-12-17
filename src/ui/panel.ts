@@ -2,6 +2,7 @@ import { networkPath, networkPathHelp } from "../shared/filters.js";
 import { getSettings, pausedEntry, saveSettings, siteExcluded, type Settings } from "../shared/settings.js";
 import { countBlocks, type BlockedHost, type BlockedSource } from "../shared/stats.js";
 import { toolbarTitle } from "../shared/toolbar.js";
+import { tabChange } from "./tab-change.js";
 import { validUserSelector } from "./selectors.js";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -161,10 +162,17 @@ function renderBlocks(): void {
   }
   const total = blocks?.total ?? 0;
   $("total").textContent = total ? `${plural(total, "request", "requests")} blocked on this page` : "Nothing blocked on this page yet";
+  // A split larger than the total is left over from the previous page; a smaller one lags behind.
+  if (breakdownTotal > total) $("breakdown").hidden = true;
+  if (breakdownTotal >= 0 && breakdownTotal !== total) refreshBreakdownSoon();
+  const behind = !$("breakdown").hidden && breakdownTotal < total;
   $("count-note").textContent = $("breakdown").hidden
     ? "Blocked downloads only; hidden items are not counted."
-    : `Blocked downloads only; hidden items are not counted. ${panelSettings?.subscriptions.some((s) => s.id === "threats")
-      ? "A threat match does not mean infection." : ""}`.trim();
+    : [
+      "Blocked downloads only; hidden items are not counted.",
+      behind ? `The split covers ${plural(breakdownTotal, "request", "requests")}; click the shield to update it.` : "",
+      panelSettings?.subscriptions.some((s) => s.id === "threats") ? "A threat match does not mean infection." : "",
+    ].filter(Boolean).join(" ");
   const hosts = [...(blocks?.hosts ?? [])];
   const here = (entry: BlockedHost) => allowFrame !== undefined && allowFrame > 0 && entry.frameIds.includes(allowFrame);
   hosts.sort((a, b) => Number(here(b)) - Number(here(a)));
@@ -215,26 +223,51 @@ async function loadBlocks(): Promise<void> {
 }
 
 let snapshot = 0;
+// Total of the split currently shown; -1 when Chrome is not sharing matched rules.
+let breakdownTotal = -1;
+let breakdownAt = 0;
+let breakdownTimer: ReturnType<typeof setTimeout> | undefined;
+let breakdownRetries = 0;
+// Chrome allows about 20 reads of matched rules per 10 minutes for the whole extension. While a page
+// is still loading, re-read the split twice; after that a click on the shield updates it.
+function refreshBreakdownSoon(): void {
+  if (breakdownTimer || breakdownTotal < 0 || breakdownRetries >= 2) return;
+  breakdownRetries++;
+  breakdownTimer = setTimeout(() => {
+    breakdownTimer = undefined;
+    void showBreakdown();
+  }, Math.max(0, breakdownAt + 3000 - Date.now()));
+}
+function resetBreakdownRetries(): void {
+  breakdownRetries = 0;
+  clearTimeout(breakdownTimer);
+  breakdownTimer = undefined;
+}
+
 // Chrome only shares the per-list breakdown after a click on the shield (activeTab).
 // Without site access this is also the only source of the total.
 async function showBreakdown(): Promise<void> {
   if (!ready() || paused || !panelSettings?.controls.panelCount) return;
   const request = ++snapshot;
   const id = tabId;
+  breakdownAt = Date.now();
   try {
     const [matches, report] = await Promise.all([
       chrome.declarativeNetRequest.getMatchedRules({ tabId: id }),
       fetch("report.json").then((response) => response.json()),
     ]);
     if (request !== snapshot || !panelSettings) return;
-    const count = countBlocks(matches.rulesMatchedInfo, report.lists);
+    const liveTotal = blocks?.total ?? 0;
+    const count = countBlocks(matches.rulesMatchedInfo, report.lists, live ? liveTotal : undefined);
+    // In live mode the split never covers more requests than the total above it.
+    breakdownTotal = count.total;
     const threatsOn = panelSettings.subscriptions.some((s) => s.id === "threats");
     $("ads-count").textContent = String(count.ads);
     $("trackers-count").textContent = String(count.trackers);
     $("threats-count").textContent = threatsOn || count.threats ? String(count.threats) : "Off";
     $("threats-count").toggleAttribute("data-hit", count.threats > 0);
     $("other-count").textContent = String(count.other);
-    $("breakdown").hidden = false;
+    $("breakdown").hidden = breakdownTotal < 0;
     if (!live) {
       $("total").textContent = `${plural(count.total, "request", "requests")} blocked on this page`;
       $("count-note").textContent = `Blocked downloads only; hidden items are not counted. ${threatsOn
@@ -244,6 +277,7 @@ async function showBreakdown(): Promise<void> {
     renderBlocks();
   } catch (error) {
     if (request !== snapshot) return;
+    breakdownTotal = -1;
     $("breakdown").hidden = true;
     if (live) return renderBlocks();
     const limited = /quota|MAX_GETMATCHEDRULES/i.test(String(error));
@@ -290,7 +324,10 @@ function connect(): void {
       live = true;
       renderBlocks();
     }
-    if (message.type === "REFRESH_COUNTS") void loadBlocks().then(showBreakdown);
+    if (message.type === "REFRESH_COUNTS") {
+      resetBreakdownRetries();
+      void loadBlocks().then(showBreakdown);
+    }
   });
   // The worker can restart at any time; reconnect so live counts and menu actions keep arriving.
   port.onDisconnect.addListener(() => {
@@ -589,15 +626,19 @@ if (!new URLSearchParams(location.search).has("tabId")) {
     });
   });
 }
-chrome.tabs.onUpdated.addListener((id, change) => {
-  if (tabId < 0 && id === waitingTab && change.url && /^https?:/.test(change.url)) return location.reload();
+chrome.tabs.onUpdated.addListener((id, change, tab) => {
+  const url = change.url ?? (change.status ? tab.url : undefined);
+  if (tabId < 0 && id === waitingTab && url && /^https?:/.test(url)) return location.reload();
   if (id !== tabId) return;
-  if (change.status === "loading" || change.url) snapshot++;
-  if (change.url) {
-    const next = /^https?:/.test(change.url) ? new URL(change.url) : undefined;
-    // A different site gets a fresh panel; same-site navigation keeps drafts and counts in place.
-    if (!next || next.hostname !== hostname) return location.reload();
-    page = next;
+  if (change.status === "loading" || change.url) {
+    snapshot++;
+    resetBreakdownRetries();
+  }
+  // A different site gets a fresh panel; same-site navigation keeps drafts and counts in place.
+  const next = tabChange(change, tab.url, page);
+  if (next.action === "reload") return location.reload();
+  if (next.action === "same-site") {
+    page = next.page;
     if (panelSettings) applyState(panelSettings);
   }
   if (change.status === "complete") void showBreakdown();

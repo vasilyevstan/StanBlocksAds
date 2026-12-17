@@ -15,21 +15,28 @@ export function numberRules(groups: { id: string; network: NetworkRule[] }[]): N
   });
 }
 
-export function countBlocks(matches: chrome.declarativeNetRequest.MatchedRuleInfo[],
-  lists: { id: string; networkBuilt: number; nonBlockIds: number[] }[]) {
+type Category = "ads" | "trackers" | "threats" | "other";
+type ListInfo = { id: string; networkBuilt: number; nonBlockIds: number[] };
+
+function category({ ruleId, rulesetId }: { ruleId: number; rulesetId: string }, lists: ListInfo[]): Category | undefined {
+  if (rulesetId === "_dynamic") return buckets[Math.floor(ruleId / stride) - 1];
+  if (rulesetId === "_session") return "other";
+  const list = lists.find((l) => l.id === rulesetId);
+  if (!list || ruleId > list.networkBuilt || list.nonBlockIds.includes(ruleId)) return undefined;
+  return rulesetId === "ads" || rulesetId === "trackers" ? rulesetId : "other";
+}
+
+// Chrome also keeps matches of the previous page's unload requests, which the live count leaves out.
+// With `latest`, only the most recent blocks are counted, so the split adds up to the live total.
+export function countBlocks(matches: chrome.declarativeNetRequest.MatchedRuleInfo[], lists: ListInfo[], latest?: number) {
   const counts = { ads: 0, trackers: 0, threats: 0, other: 0, total: 0 };
-  for (const { rule: { ruleId, rulesetId } } of matches) {
-    if (rulesetId === "_dynamic") {
-      const category = buckets[Math.floor(ruleId / stride) - 1];
-      if (!category) continue;
-      counts[category]++;
-    } else if (rulesetId === "_session") {
-      counts.other++;
-    } else {
-      const list = lists.find((l) => l.id === rulesetId);
-      if (!list || ruleId > list.networkBuilt || list.nonBlockIds.includes(ruleId)) continue;
-      counts[rulesetId === "ads" || rulesetId === "trackers" ? rulesetId : "other"]++;
-    }
+  let blocks = matches.flatMap((match) => {
+    const kind = category(match.rule, lists);
+    return kind ? [{ kind, at: match.timeStamp }] : [];
+  });
+  if (latest !== undefined) blocks = blocks.sort((a, b) => a.at - b.at).slice(Math.max(0, blocks.length - latest));
+  for (const { kind } of blocks) {
+    counts[kind]++;
     counts.total++;
   }
   return counts;

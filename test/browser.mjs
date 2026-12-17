@@ -754,6 +754,14 @@ try {
   await panelPage.waitForFunction(() => /^\d+ requests? blocked on this page$/.test(document.querySelector("#total").textContent) &&
     [...document.querySelectorAll("#sources .host")].some((n) => n.textContent === "ads.test"));
   assert.ok(await panelPage.locator("#breakdown").isVisible(), await panelPage.innerText("#blocked"));
+  const split = await panelPage.evaluate(() => {
+    const n = (id) => Number(document.getElementById(id).textContent) || 0;
+    return { sum: n("ads-count") + n("trackers-count") + n("threats-count") + n("other-count"),
+      total: Number(document.getElementById("total").textContent.match(/^\d+/)[0]),
+      note: document.getElementById("count-note").textContent };
+  });
+  assert.ok(split.sum === split.total || (split.sum < split.total &&
+    split.note.includes(`The split covers ${split.sum} request`)), `split must match the live total: ${JSON.stringify(split)}`);
   const tooltip = await waitForTitle(worker, tabId, "Most from ads.test");
   assert.match(tooltip, /news\.test\n\d+ requests? blocked on this page\nMost from ads\.test \(\d+\)/);
   const other = await context.newPage();
