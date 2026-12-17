@@ -237,9 +237,27 @@ try {
   await extensionPage.waitForFunction(() => document.querySelector("#rules").value.includes("$document"));
   await extensionPage.click("#save-rules");
   await extensionPage.waitForFunction(() => document.querySelector("#rule-status").textContent.includes("3 rules saved"));
+  const savedAt = Date.now();
   for (const path of ["/", "/nested/article"]) {
+    const before = imageRequests;
     await page.goto(origin + path);
-    assert.ok(await page.locator("#pixel").evaluate((img) => img.naturalWidth > 0));
+    const loaded = await page.locator("#pixel").evaluate((img) => img.naturalWidth > 0);
+    if (!loaded) {
+      const state = await worker.evaluate(async (id) => ({
+        dynamic: (await chrome.declarativeNetRequest.getDynamicRules()).map((r) => [r.id, r.priority, r.action.type, JSON.stringify(r.condition)]),
+        session: (await chrome.declarativeNetRequest.getSessionRules()).length,
+        enabled: await chrome.declarativeNetRequest.getEnabledRulesets(),
+        matched: (await chrome.declarativeNetRequest.getMatchedRules({ tabId: id })).rulesMatchedInfo.slice(-6).map((m) => [m.rule.rulesetId, m.rule.ruleId, m.timeStamp]),
+        settings: (({ customFilters, onlySites, pausedSites, controls }) => ({ customFilters, onlySites, pausedSites, controls }))((await chrome.storage.local.get("settings")).settings),
+        now: Date.now(),
+      }), tabId);
+      console.log("DIAG", path, "msSinceSave", Date.now() - savedAt, "serverHits", imageRequests - before, "chrome", context.browser()?.version(), JSON.stringify(state));
+      for (const attempt of [1, 2, 3]) {
+        await page.goto(origin + path);
+        console.log("DIAG retry", attempt, await page.locator("#pixel").evaluate((img) => img.naturalWidth > 0));
+      }
+    }
+    assert.ok(loaded);
     assert.ok(await page.locator(".sba-e2e-target").isVisible());
     assert.ok(await page.locator(".ad-slot").isVisible());
   }
