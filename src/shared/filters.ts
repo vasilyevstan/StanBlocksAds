@@ -20,6 +20,9 @@ const resourceTypes: Record<string, string> = {
   xmlhttprequest: "xmlhttprequest", subdocument: "sub_frame",
   media: "media", font: "font", websocket: "websocket", ping: "ping", other: "other", object: "object",
 };
+// Address parts for a tested network rule: CDN paths may use @ + ~ ; = and similar, never filter syntax or a query.
+export const networkPath = /^\/[A-Za-z0-9_.~!&'()+,;=:@%/-]*$/;
+export const networkPathHelp = "The address part must start with / and cannot contain ? # * ^ | $ or spaces.";
 export const domain = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 
 function skip(result: Conversion, reason: string): void {
@@ -55,7 +58,8 @@ export function convertFilters(text: string, startId = 1): Conversion {
     if (exception || cosmetic) {
       const hosts = (exception?.[1] ?? cosmetic?.[1] ?? "").split(",").filter(Boolean);
       const selector = (exception?.[2] ?? cosmetic?.[2] ?? "").trim();
-      if (!validSelector(selector) || /:has\(|:has-text|:-abp-|:xpath/.test(selector) ||
+      const scoped = hosts.some((h) => !h.startsWith("~"));
+      if (!validSelector(selector) || /:has-text|:-abp-|:xpath/.test(selector) || (!scoped && selector.includes(":has(")) ||
           hosts.some((h) => !domain.test(h.replace(/^~/, "")))) {
         skip(result, "unsupported_cosmetic");
         result.lineErrors.push({ line: raw, reason: "unsupported_cosmetic" });

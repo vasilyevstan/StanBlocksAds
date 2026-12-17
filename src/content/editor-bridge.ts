@@ -28,7 +28,9 @@ function selectionElement(selector: string): Element | null {
   return document.querySelector(selector);
 }
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+// The picker is injected again for each pick; answer editor messages from one listener only.
+const bridge = globalThis as { sbaEditorBridge?: boolean };
+if (!bridge.sbaEditorBridge) chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!["COUNT_SELECTOR", "ANCESTOR_SELECTOR", "NARROW_SELECTOR", "SIMILAR_SELECTOR"].includes(message.type)) return;
   const element = selectionElement(message.selector);
   if (!element) return sendResponse({ count: 0 });
@@ -56,3 +58,4 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return sendResponse({ selector });
   }
 });
+bridge.sbaEditorBridge = true;

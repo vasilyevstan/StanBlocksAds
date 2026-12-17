@@ -301,8 +301,11 @@ try {
     assert.equal(await loaded(other), false, "negative control: the allow does not leak to other sites");
     assert.match(await setup.evaluate(async () => (await chrome.storage.local.get("settings")).settings.customFilters),
       /^\|\|ads\.test\^\$image\n\|\|beacon\.test\^\n@@\|\|ads\.test\^\$(top|domain)=othernews\.test$/);
+    // Settings, open in another tab without unsaved edits, shows the panel's change immediately.
+    await setup.waitForFunction(() => document.querySelector("#rules").value.includes("@@||ads.test^"));
     await panelEval(`document.querySelector("#undo").click()`);
     await waitPanel((v) => v.status.startsWith("Last saved change undone"), "allow undo");
+    await setup.waitForFunction(() => !document.querySelector("#rules").value.includes("@@"));
     await afterLoad(site, () => site.reload());
     assert.equal(await loaded(site), false, "undo blocks the source again");
 
@@ -312,14 +315,29 @@ try {
     assert.equal(view.hidden, true, "a paused site shows no block counts");
     assert.equal(await loaded(site), true, "paused site loads its ads");
     assert.match(await waitForTitle(worker, siteTab, "Paused on this site"), /turn blocking back on/);
+    await setup.waitForFunction(() => document.querySelector("#paused-sites").textContent.startsWith("othernews.test"));
     await afterLoad(other, () => other.reload());
     assert.equal(await loaded(other), false, "negative control: other sites stay filtered while one is paused");
     await afterLoad(site, () => panelEval(`document.querySelector("#site-switch").click(), true`));
     assert.equal(await loaded(site), false, "resuming blocks again");
     await waitPanel((v) => v.checked === "true" && v.total === "1 request blocked on this page", "switch on");
     assert.deepEqual(await setup.evaluate(async () => (await chrome.storage.local.get("settings")).settings.pausedSites), []);
+    await setup.waitForFunction(() => document.querySelector("#paused-sites").textContent.startsWith("None."));
+
+    // Settings > Paused sites turns blocking back on; the panel and the tooltip follow without a panel click.
+    await afterLoad(site, () => panelEval(`document.querySelector("#site-switch").click(), true`));
+    await waitPanel((v) => v.checked === "false", "paused again");
+    const resume = '#paused-sites button[aria-label="Turn blocking back on for othernews.test"]';
+    await setup.waitForSelector(resume, { state: "attached" });
+    await setup.evaluate((selector) => document.querySelector(selector).click(), resume);
+    await setup.waitForFunction(() => document.querySelector("#paused-status").textContent.startsWith("Blocking is on again for othernews.test"));
+    await waitPanel((v) => v.checked === "true", "panel follows a resume from Settings");
+    assert.doesNotMatch(await worker.evaluate((id) => chrome.action.getTitle({ tabId: id }), siteTab), /Paused/);
+    await afterLoad(site, () => site.reload());
+    assert.equal(await loaded(site), false, "a site resumed from Settings is filtered again");
+    assert.deepEqual(await setup.evaluate(async () => (await chrome.storage.local.get("settings")).settings.pausedSites), []);
     await browserSession.detach();
-    console.log("PASS real side panel with site access: live counts after navigation and worker restart, allow/undo, site switch, tab guard");
+    console.log("PASS real side panel with site access: live counts after navigation and worker restart, allow/undo, site switch, Settings sync and resume, tab guard");
   } finally {
     await live.close();
   }
@@ -478,6 +496,16 @@ try {
   await page.reload();
   await page.evaluate(() => document.body.insertAdjacentHTML("beforeend", '<p class="local-rule">Late item</p>'));
   await page.waitForFunction(() => getComputedStyle(document.querySelector(".local-rule")).display === "none");
+  // A saved hide covers the site's subdomains, but no other site. Page cleanup must have run before each check.
+  const nearby = await context.newPage();
+  for (const [host, display] of [["www.news.test", "none"], ["othernews.test", "block"]]) {
+    await nearby.goto(`http://${host}:${address.port}/`);
+    await nearby.waitForFunction(() => getComputedStyle(document.querySelector(".ad-slot")).display === "none");
+    await nearby.evaluate(() => document.body.insertAdjacentHTML("beforeend", '<p class="local-rule">Late item</p>'));
+    await delay(300);
+    assert.equal(await nearby.locator(".local-rule").evaluate((node) => getComputedStyle(node).display), display, host);
+  }
+  await nearby.close();
   await extensionPage.fill("#rules", "||bad.test^$unknown");
   await extensionPage.click("#save-rules");
   await extensionPage.waitForFunction(() => document.querySelector("#rule-status").textContent.includes("not saved"));
@@ -486,6 +514,29 @@ try {
   await extensionPage.fill("#rules", "");
   await extensionPage.click("#save-rules");
   await extensionPage.waitForFunction(() => document.querySelector("#rule-status").textContent.includes("0 rules saved"));
+  // Settings follows rules saved elsewhere (the panel, another window) but never replaces unsaved edits.
+  const saveElsewhere = (customFilters) => extensionPage.evaluate(async (filters) => {
+    const { settings } = await chrome.runtime.sendMessage({ type: "GET_STATE" });
+    const response = await chrome.runtime.sendMessage({ type: "SAVE_SETTINGS", settings: { ...settings, customFilters: filters } });
+    if (!response?.ok) throw new Error(response?.error);
+  }, customFilters);
+  const secondSettings = await context.newPage();
+  await secondSettings.goto(extensionPage.url());
+  await secondSettings.waitForFunction(() => document.querySelector("#rules").value === "");
+  await saveElsewhere("||elsewhere.test^");
+  for (const view of [extensionPage, secondSettings]) await view.waitForFunction(() => document.querySelector("#rules").value === "||elsewhere.test^");
+  await secondSettings.getByRole("link", { name: "My rules" }).click();
+  await secondSettings.locator("#editor > summary").click();
+  await secondSettings.fill("#rules", "||draft.test^");
+  await saveElsewhere("||elsewhere2.test^");
+  await secondSettings.waitForFunction(() => document.querySelector("#rule-status").textContent.includes("changed in the side panel or another window"));
+  assert.equal(await secondSettings.inputValue("#rules"), "||draft.test^", "unsaved edits stay on screen");
+  await secondSettings.click("#save-rules");
+  await secondSettings.waitForFunction(() => document.querySelector("#rule-status").textContent.startsWith("Rules not saved: Rules changed elsewhere"));
+  assert.match(await secondSettings.evaluate(async () => (await chrome.storage.local.get("settings")).settings.customFilters), /elsewhere2/);
+  await secondSettings.close();
+  await saveElsewhere("");
+  await extensionPage.waitForFunction(() => document.querySelector("#rules").value === "");
 
   const secondTab = await context.newPage();
   await secondTab.goto(`${origin}/control`);
@@ -749,6 +800,13 @@ try {
   await video.waitForFunction(() => document.querySelector("#skip").textContent === "1");
   await video.evaluate(() => document.body.append(document.createElement("div")));
   assert.equal(await video.textContent("#skip"), "1");
+  // YouTube's newer player names the button .ytp-skip-ad-button.
+  await video.evaluate(() => {
+    document.querySelector("#skip").remove();
+    document.querySelector(".html5-video-player").insertAdjacentHTML("beforeend",
+      '<button id="skip-new" class="ytp-skip-ad-button" onclick="this.textContent=Number(this.textContent)+1">0</button>');
+  });
+  await video.waitForFunction(() => document.querySelector("#skip-new").textContent === "1");
   assert.equal(await video.textContent("#outside"), "Outside");
   assert.equal(await video.textContent("#play"), "Play");
   assert.ok(await video.locator("video").isVisible());

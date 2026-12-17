@@ -24,7 +24,7 @@ function start(): void {
   let clicked: HTMLButtonElement | undefined;
   const skipAd = () => {
     const skip = document.querySelector<HTMLButtonElement>(
-      ".html5-video-player.ad-showing button:is(.ytp-ad-skip-button, .ytp-ad-skip-button-modern)",
+      ".html5-video-player.ad-showing button:is(.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button)",
     );
     if (!skip || skip.disabled || skip.getAttribute("aria-disabled") === "true" ||
         !skip.getClientRects().length || getComputedStyle(skip).visibility !== "visible") {

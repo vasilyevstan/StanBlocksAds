@@ -1,3 +1,4 @@
+import { networkPath, networkPathHelp } from "../shared/filters.js";
 import { getSettings, pausedEntry, saveSettings, siteExcluded, type Settings } from "../shared/settings.js";
 import { countBlocks, type BlockedHost, type BlockedSource } from "../shared/stats.js";
 import { toolbarTitle } from "../shared/toolbar.js";
@@ -446,7 +447,7 @@ $("save-cosmetic").addEventListener("click", async () => {
     if (!old.features.cosmetic) throw new Error("Turn on page cleanup in Settings → Protection to keep items hidden.");
     if (old.customCosmetic.some((r) => r.hostname === hostname && r.selector === selector)) throw new Error("This item is already hidden on this site.");
     if (matching > 50 && !confirm(`Hide all ${matching} matching elements on ${hostname}?`)) return;
-    const permission = await chrome.permissions.request({ origins: [`https://${hostname}/*`, `http://${hostname}/*`] });
+    const permission = await chrome.permissions.request({ origins: [`https://*.${hostname}/*`, `http://*.${hostname}/*`] });
     if (!permission) throw new Error("Site access was not granted; nothing was saved.");
     const current = await getSettings();
     const settings = { ...current, customCosmetic: [...current.customCosmetic, { hostname, selector }] };
@@ -492,7 +493,7 @@ function describeNetwork(): { text: string; valid: boolean } {
   const path = pathInput.value.trim();
   if (!host) return { text: "Enter the ad server to continue.", valid: false };
   if (!hostPattern.test(host)) return { text: "Use only the server name, such as ads.example.com: letters, digits, dots and dashes.", valid: false };
-  if (path && !/^\/[a-zA-Z0-9_./-]*$/.test(path)) return { text: "The address part must start with / and cannot contain ? or #.", valid: false };
+  if (path && !networkPath.test(path)) return { text: networkPathHelp, valid: false };
   const what = typeInput.selectedOptions[0]?.textContent?.toLowerCase() ?? "files";
   return { text: `Blocks ${what} from ${host}${path ? `${path}…` : ""} on ${hostname || "this site"}.`, valid: true };
 }

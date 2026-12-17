@@ -81,7 +81,7 @@ export async function updateSubscriptions(settings: Settings, operation: "refres
     lists = [];
     for (const [key, url] of targets) {
       try { lists.push(await download(key, url)); }
-      catch (error) { throw new Error(`${sources[key]?.[0] ?? "Custom list"}: ${String(error)}`); }
+      catch (error) { throw new Error(`${sources[key]?.[0] ?? "Custom list"}: ${error instanceof Error ? error.message : String(error)}`); }
     }
   }
   return { ...settings, subscriptions: lists };

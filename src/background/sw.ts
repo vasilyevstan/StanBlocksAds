@@ -1,6 +1,6 @@
 import { domainMatches, getSettings, pausedEntry, siteExcluded, type Settings } from "../shared/settings.js";
 import { youtubeHosts } from "../shared/youtube.js";
-import { convertFilters, cosmeticsForHost, indexCosmetics, type CosmeticRule, type NetworkRule } from "../shared/filters.js";
+import { convertFilters, cosmeticsForHost, indexCosmetics, networkPath, networkPathHelp, type CosmeticRule, type NetworkRule } from "../shared/filters.js";
 import { core, pruneLists, readLists, updateSubscriptions } from "./subscriptions.js";
 import { blockedHosts, numberRules, recordBlock, type BlockLog } from "../shared/stats.js";
 import { toolbarTitle } from "../shared/toolbar.js";
@@ -8,6 +8,7 @@ import { toolbarTitle } from "../shared/toolbar.js";
 const RULESET_IDS = chrome.runtime.getManifest().declarative_net_request?.rule_resources
   ?.map((resource) => resource.id) ?? [];
 const PREVIEW_KEY = "networkPreview";
+const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 const PREVIEW_ID = 2147483000;
 type Preview = {
   tabId: number; site: string; hostname: string; path: string; filter: string;
@@ -48,10 +49,11 @@ async function pageRules(url: URL, tokens: string[], initial: boolean) {
   const cookieSet = new Set(cosmeticsForHost(rules.filter((r) => r.list === "cookies"), host));
   const cookies = selectors.filter((s) => cookieSet.has(s));
   if (initial) selectors.push(...[...settings.customCosmetic, ...settings.importedCosmetic]
-    .filter((r) => r.hostname === host).map((r) => r.selector));
+    .filter((r) => domainMatches(host, r.hostname)).map((r) => r.selector));
   if (initial && settings.lists.ads && domainMatches(host, "postimees.ee")) {
-    selectors.push(".dfp-ad.dfp-ad--super-sitehat");
+    selectors.push(".dfp-ad.dfp-ad--super-sitehat", ".aside--ad");
   }
+  if (initial && settings.lists.ads && domainMatches(host, "cnn.com")) selectors.push(".ad-slot-rail_right");
   if (initial && settings.controls.summaries && /^(www\.)?google\.(com|ee|de|fr|co\.uk)$/.test(host)) {
     selectors.push('#search [data-attrid="ai_overview"]', "#search .hdzaWe");
   }
@@ -214,16 +216,18 @@ async function syncCosmetics(settings: Settings): Promise<void> {
     origins: ["http://*/*", "https://*/*"],
   });
   const hosts = [...new Set([...settings.customCosmetic, ...settings.importedCosmetic].map((r) => r.hostname))];
+  // Saved hides cover subdomains; older installs may only have access to the exact host.
   const granted: string[] = [];
   for (const host of hosts) {
-    if (await chrome.permissions.contains({ origins: [`https://${host}/*`] }) ||
-        await chrome.permissions.contains({ origins: [`http://${host}/*`] })) {
-      granted.push(host);
+    for (const pattern of [`*.${host}`, host]) {
+      const origins = [`https://${pattern}/*`, `http://${pattern}/*`];
+      if (await chrome.permissions.contains({ origins: [origins[0]] }) || await chrome.permissions.contains({ origins: [origins[1]] })) {
+        granted.push(...origins);
+        break;
+      }
     }
   }
-  const matches = allSitesGranted
-    ? ["http://*/*", "https://*/*"]
-    : granted.flatMap((host) => [`https://${host}/*`, `http://${host}/*`]);
+  const matches = allSitesGranted ? ["http://*/*", "https://*/*"] : granted;
   if (!settings.features.cosmetic || !matches.length) {
     if (existing.length) await chrome.scripting.unregisterContentScripts({ ids: ["saved-cosmetics"] });
     return;
@@ -241,6 +245,7 @@ async function syncCosmetics(settings: Settings): Promise<void> {
 
 let previewTab: number | undefined;
 async function removePreview(tabId?: number, keepCompleted = false): Promise<void> {
+  await recovered;
   if (previewTab === undefined || (tabId !== undefined && tabId !== previewTab)) return;
   const stored = await chrome.storage.session.get(PREVIEW_KEY);
   const preview = stored[PREVIEW_KEY] as Preview | undefined;
@@ -264,8 +269,16 @@ async function removePreview(tabId?: number, keepCompleted = false): Promise<voi
   }).catch(() => undefined);
 }
 
-const recovered = chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [PREVIEW_ID] })
-  .then(() => chrome.storage.session.remove(PREVIEW_KEY));
+// Session rules and storage outlive a worker restart; keep a preview whose tab still exists.
+const recovered = chrome.storage.session.get(PREVIEW_KEY).then(async (stored) => {
+  const preview = stored[PREVIEW_KEY] as Preview | undefined;
+  if (preview && await chrome.tabs.get(preview.tabId).then(() => true, () => false)) {
+    previewTab = preview.tabId;
+    return;
+  }
+  await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [PREVIEW_ID] });
+  await chrome.storage.session.remove(PREVIEW_KEY);
+}).catch((error: unknown) => console.error("Could not recover the network preview:", error));
 
 chrome.runtime.onInstalled.addListener(async (details) => {
   try {
@@ -286,7 +299,7 @@ async function subscriptions(operation: "refresh" | "add" | "remove", id = "", i
     await scheduleApplyLists((settings) => updateSubscriptions(settings, operation, id, input), true);
     await chrome.storage.local.remove("listError");
   } catch (error) {
-    await chrome.storage.local.set({ listError: String(error) });
+    await chrome.storage.local.set({ listError: errorText(error) });
     throw error;
   }
 }
@@ -332,14 +345,24 @@ async function toggleSite(tabId: number, expectedUrl?: string): Promise<boolean>
   const hostname = new URL(tab.url).hostname;
   if (expectedUrl && new URL(expectedUrl).hostname !== hostname) throw new Error("The tab changed sites. Try again.");
   let paused = false;
+  let site = hostname;
   await removePreview(tabId);
   await scheduleApplyLists(async (current) => {
     const entry = pausedEntry(current, hostname);
     paused = !entry;
+    site = entry ?? hostname;
     return { ...current, pausedSites: entry
       ? current.pausedSites.filter((site) => site !== entry) : [...current.pausedSites, hostname] };
   });
+  await refreshTitles(site);
   return paused;
+}
+
+// Every open tab of a paused or resumed site shows the new state in its tooltip.
+async function refreshTitles(site: string) {
+  for (const tab of await chrome.tabs.query({ url: ["http://*/*", "https://*/*"] })) {
+    if (tab.id !== undefined && tab.url && domainMatches(new URL(tab.url).hostname, site)) void resetTitle(tab.id, tab.url);
+  }
 }
 
 // Count blocked requests per tab from Chrome's own error events. This needs site access but no
@@ -433,8 +456,10 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     void resetTitle(tabId, changeInfo.url ?? tab.url);
     if (tab.active) void syncSiteMenu(changeInfo.url ?? tab.url);
   }
-  if (previewTab === tabId && (changeInfo.status === "complete" || changeInfo.url)) {
+  if (changeInfo.status === "complete" || changeInfo.url) {
     void (async () => {
+      await recovered;
+      if (previewTab !== tabId) return;
       const state = await chrome.storage.session.get(PREVIEW_KEY);
       const preview = state[PREVIEW_KEY] as Preview | undefined;
       if (!preview || preview.tabId !== tabId) return;
@@ -475,7 +500,7 @@ chrome.runtime.onConnect.addListener((port) => {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === "PAGE_RULES" && sender.url) {
     void pageRules(new URL(sender.url), message.tokens, message.initial).then(sendResponse)
-      .catch((error: unknown) => sendResponse({ error: String(error) }));
+      .catch((error: unknown) => sendResponse({ error: errorText(error) }));
     return true;
   }
   if (message.type === "PICKED_ELEMENT" || message.type === "PREVIEW_COUNT" || message.type === "PICKER_CANCELLED") {
@@ -492,12 +517,25 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       ? scheduleApplyLists(async () => message.settings)
       : subscriptions(message.operation, message.id, message.url);
     void task.then(() => sendResponse({ ok: true, revision: message.settings?.revision }))
-      .catch((error: unknown) => sendResponse({ error: String(error) }));
+      .catch((error: unknown) => sendResponse({ error: errorText(error) }));
+    return true;
+  }
+  if (message.type === "RESUME_SITE") {
+    const site = String(message.site);
+    let revision = 0;
+    void scheduleApplyLists(async (current) => {
+      if (!current.pausedSites.includes(site)) throw new Error("This site is not paused.");
+      return { ...current, pausedSites: current.pausedSites.filter((entry) => entry !== site) };
+    }).then(async () => {
+      revision = (await getSettings()).revision;
+      await refreshTitles(site);
+      sendResponse({ ok: true, revision });
+    }).catch((error: unknown) => sendResponse({ error: errorText(error) }));
     return true;
   }
   if (message.type === "TOGGLE_SITE") {
     void toggleSite(message.tabId, message.url).then((paused) => sendResponse({ paused }))
-      .catch((error: unknown) => sendResponse({ error: error instanceof Error ? error.message : String(error) }));
+      .catch((error: unknown) => sendResponse({ error: errorText(error) }));
     return true;
   }
   if (message.type === "GET_TAB_BLOCKS") {
@@ -505,7 +543,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (!Number.isInteger(tabId) || tabId < 0) return;
     void Promise.all([liveCounts(), blockLog(tabId)])
       .then(([live, log]) => sendResponse({ live, blocks: blockSummary(log) }))
-      .catch((error: unknown) => sendResponse({ error: String(error) }));
+      .catch((error: unknown) => sendResponse({ error: errorText(error) }));
     return true;
   }
   if (message.type === "START_NETWORK_PREVIEW") {
@@ -522,7 +560,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(hostname)) {
         throw new Error("Enter a valid request hostname.");
       }
-      if (path && !/^\/[a-zA-Z0-9_./-]*$/.test(path)) throw new Error("Use a path without parameters or fragments.");
+      if (path && !networkPath.test(path)) throw new Error(networkPathHelp);
       if (!["image", "script", "stylesheet", "xmlhttprequest", "subdocument", "font", "media", "other"].includes(resourceType)) {
         throw new Error("Choose a supported resource type.");
       }
@@ -545,12 +583,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         throw error;
       }
       sendResponse({ ok: true });
-    })().catch((error: unknown) => sendResponse({ error: String(error) }));
+    })().catch((error: unknown) => sendResponse({ error: errorText(error) }));
     return true;
   }
   if (message.type === "CANCEL_NETWORK_PREVIEW") {
     void removePreview(message.tabId).then(() => sendResponse({ ok: true }))
-      .catch((error: unknown) => sendResponse({ error: String(error) }));
+      .catch((error: unknown) => sendResponse({ error: errorText(error) }));
     return true;
   }
   if (message.type === "GET_STATE") {
@@ -562,7 +600,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         settings, enabled: [...enabled, ...settings.subscriptions.filter((s) => !core(s.id) || settings.lists[s.id])
           .map((s) => core(s.id) ? s.id : "extra list")], listError: state.listError, preview: session[PREVIEW_KEY],
       }))
-      .catch((error: unknown) => sendResponse({ error: String(error) }));
+      .catch((error: unknown) => sendResponse({ error: errorText(error) }));
     return true;
   }
 });

@@ -39,6 +39,8 @@ rollback: replace the files in place and reload. Device settings stay local.
   the panel, or right-click the page or the shield and choose **Pause on this
   site** / **Resume on this site**. A pause covers the site and its subdomains;
   when a parent domain's pause applies, the panel names it before resuming.
+  **My rules → Paused sites** lists every paused site with a **Turn blocking
+  back on** button.
 - Block supported EasyList and EasyPrivacy network rules with Chrome's native
   `declarativeNetRequest`.
 - Hide supported EasyList and cookie-list cosmetic selectors where access was
@@ -66,7 +68,10 @@ rollback: replace the files in place and reload. Device settings stay local.
 - Under **My rules → Edit or import rules**, paste or append a plain-text file, check it, then save.
   Guided rules can block a URL prefix, hide a section or allow a page or site.
   Use explicit sites
-  for cosmetic imports (`news.example##.paid-card`). Remove a line or prefix
+  for cosmetic imports (`news.example##.paid-card`); a site also covers its
+  subdomains, such as `www.news.example`. Native `:has()` is accepted for named
+  sites. An open Settings page shows rules saved from the panel at once; if you
+  have unsaved edits there, it warns instead of replacing them. Remove a line or prefix
   it with `!` to disable it, or move lines into the disabled editor.
   To filter only selected sites, enter domains under **Block only on selected
   domains**. This includes subdomains. An empty list restores global filtering.
