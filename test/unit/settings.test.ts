@@ -1,8 +1,34 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS, getSettings, protection, siteExcluded } from "../../src/shared/settings.js";
+import { toolbarTitle } from "../../src/shared/toolbar.js";
 import { youtubeEnabled } from "../../src/shared/youtube.js";
 
 afterEach(() => vi.unstubAllGlobals());
+
+describe("shield tooltip", () => {
+  const page = new URL("https://news.example/article?private=1");
+  const one = { total: 1, ads: 0, trackers: 1, other: 0, threats: 0 };
+
+  it("distinguishes a snapshot from missing counts without exposing the page path", () => {
+    const title = toolbarTitle(page, DEFAULT_SETTINGS, one);
+    expect(title).toContain("news.example\n1 request blocked at last check");
+    expect(title).toContain("Trackers: 1");
+    expect(title).not.toMatch(/article|private/);
+    expect(toolbarTitle(page, DEFAULT_SETTINGS, { ...one, total: 0, trackers: 0 })).toContain("No requests blocked");
+    expect(toolbarTitle(page, DEFAULT_SETTINGS, "unavailable")).toContain("Counts unavailable");
+    expect(toolbarTitle(page, DEFAULT_SETTINGS, "limited")).toContain("Try Refresh later");
+  });
+
+  it("never advertises unavailable controls or reports blocks on excluded pages", () => {
+    const controls = { ...DEFAULT_SETTINGS.controls, contextMenu: false, panelCount: false };
+    const title = toolbarTitle(page, { ...DEFAULT_SETTINGS, controls }, one);
+    expect(title).toContain("Pick on page");
+    expect(title).not.toMatch(/Right-click|last check/);
+    const skipped = toolbarTitle(page, { ...DEFAULT_SETTINGS, onlySites: ["other.example"] }, one);
+    expect(skipped).toContain("My rules");
+    expect(skipped).not.toMatch(/Resume|pick|last check/);
+  });
+});
 
 describe("local settings", () => {
   it("combines domain exceptions, exact pages and selected-site mode without suffix leaks", () => {
