@@ -16,6 +16,9 @@ let applyQueue = Promise.resolve();
 let cosmeticIndex: Promise<Record<string, CosmeticRule[]>> | undefined;
 
 let extraIndex: Promise<Record<string, CosmeticRule[]>> | undefined;
+// Keep local ad-slot rules when a downloaded list replaces bundled EasyList.
+const adSlots: CosmeticRule[] = ["adsbygoogle", "advertisement", "ad-container", "ad-banner", "adbox", "advertising"]
+  .map((name) => ({ selector: `aside.${name}`, include: [], exclude: [] }));
 async function pageRules(url: URL, tokens: string[], initial: boolean) {
   const host = url.hostname;
   const settings = await getSettings();
@@ -38,6 +41,7 @@ async function pageRules(url: URL, tokens: string[], initial: boolean) {
     .flatMap(lookup).filter((r) => initial || r.exception);
   const rules = [...scoped, ...tokens.flatMap(lookup)]
     .filter((r) => !r.list || settings.lists[r.list]);
+  if (initial && settings.lists.ads) rules.push(...adSlots);
   const selectors = cosmeticsForHost(rules, host);
   const cookieSet = new Set(cosmeticsForHost(rules.filter((r) => r.list === "cookies"), host));
   const cookies = selectors.filter((s) => cookieSet.has(s));
@@ -94,17 +98,31 @@ async function applyLists(settings: Settings): Promise<void> {
   await syncYouTube(settings);
   await chrome.declarativeNetRequest.setExtensionActionOptions({ displayActionCountAsBadgeText: settings.controls.badge });
   await chrome.action.setBadgeBackgroundColor({ color: "#2453cc" });
-  await chrome.contextMenus.removeAll();
-  if (settings.controls.contextMenu) {
-    await new Promise<void>((resolve, reject) => chrome.contextMenus.create({
-      id: "block-visible", title: "Block this ad", contexts: ["page", "selection", "image", "video", "link", "frame", "audio"],
-      documentUrlPatterns: ["http://*/*", "https://*/*"],
-    }, () => chrome.runtime.lastError ? reject(new Error(chrome.runtime.lastError.message)) : resolve()));
-  }
   if (!settings.controls.automatic) await chrome.alarms.clear("refresh");
   else if (!await chrome.alarms.get("refresh")) await chrome.alarms.create("refresh", { periodInMinutes: 1440 });
   extraIndex = undefined;
   if (settings.controls.debug) console.info("Applied filtering:", enabled.length, "static lists,", addRules.length, "dynamic rules");
+}
+
+let menuEnabled: boolean | undefined;
+async function syncMenu(enabled: boolean) {
+  if (menuEnabled === enabled) return;
+  menuEnabled = undefined;
+  // Chrome 120-122 only support the callback form of removeAll.
+  await new Promise<void>((resolve, reject) => chrome.contextMenus.removeAll(() =>
+    chrome.runtime.lastError ? reject(new Error(chrome.runtime.lastError.message)) : resolve()));
+  if (enabled) {
+    const create = (item: chrome.contextMenus.CreateProperties) =>
+      new Promise<void>((resolve, reject) => chrome.contextMenus.create(item, () =>
+        chrome.runtime.lastError ? reject(new Error(chrome.runtime.lastError.message)) : resolve()));
+    await create({
+      id: "block-visible", title: "Block this ad with StanBlocksAds",
+      contexts: ["page", "selection", "image", "video", "link", "frame", "audio"],
+      documentUrlPatterns: ["http://*/*", "https://*/*"],
+    });
+    await create({ id: "pick-on-page", title: "Pick an ad on this page", contexts: ["action"] });
+  }
+  menuEnabled = enabled;
 }
 
 type Change = (settings: Settings) => Promise<Settings>;
@@ -115,10 +133,14 @@ function scheduleApplyLists(change?: Change, prune = false): Promise<void> {
     if (next.revision !== previous.revision) throw new Error("Settings changed in another window. Reload before saving.");
     if (change) next.revision++;
     try {
+      await syncMenu(next.controls.contextMenu);
       await applyLists(next);
       await chrome.storage.local.set({ settings: next });
     } catch (error) {
-      if (change) await applyLists(previous);
+      if (change) {
+        await syncMenu(previous.controls.contextMenu);
+        await applyLists(previous);
+      }
       throw error;
     }
   }).finally(async () => {
@@ -173,12 +195,17 @@ async function syncCosmetics(settings: Settings): Promise<void> {
   else await chrome.scripting.updateContentScripts([{ ...script, css: [] }]);
 }
 
+let previewTab: number | undefined;
 async function removePreview(tabId?: number, keepCompleted = false): Promise<void> {
+  if (previewTab === undefined || (tabId !== undefined && tabId !== previewTab)) return;
   const stored = await chrome.storage.session.get(PREVIEW_KEY);
   const preview = stored[PREVIEW_KEY] as Preview | undefined;
   if (!preview || (tabId !== undefined && preview.tabId !== tabId)) return;
   if (preview.status === "complete") {
-    if (!keepCompleted) await chrome.storage.session.remove(PREVIEW_KEY);
+    if (!keepCompleted) {
+      await chrome.storage.session.remove(PREVIEW_KEY);
+      previewTab = undefined;
+    }
     return;
   }
   await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [PREVIEW_ID] });
@@ -186,6 +213,7 @@ async function removePreview(tabId?: number, keepCompleted = false): Promise<voi
     await chrome.storage.session.set({ [PREVIEW_KEY]: { ...preview, status: "complete" } });
   } else {
     await chrome.storage.session.remove(PREVIEW_KEY);
+    previewTab = undefined;
   }
   await chrome.runtime.sendMessage({
     type: "NETWORK_TEST_DONE", ...preview, completed: keepCompleted,
@@ -232,9 +260,10 @@ function deliverPick(tabId: number) {
   }
 }
 chrome.contextMenus.onClicked.addListener((info, tab) => {
-  if (info.menuItemId !== "block-visible" || !tab?.id) return;
+  const fromToolbar = info.menuItemId === "pick-on-page";
+  if ((!fromToolbar && info.menuItemId !== "block-visible") || !tab?.id) return;
   const tabId = tab.id;
-  pendingPick = { tabId, frame: Boolean(info.frameId), expires: Date.now() + 10000 };
+  pendingPick = { tabId, frame: fromToolbar || Boolean(info.frameId), expires: Date.now() + 10000 };
   void chrome.sidePanel.open({ tabId }).then(() => deliverPick(tabId))
     .catch(() => { pendingPick = undefined; console.error("Could not open the page controls panel."); });
 });
@@ -243,15 +272,23 @@ function permissionsChanged() {
 }
 chrome.permissions.onAdded.addListener(permissionsChanged);
 chrome.permissions.onRemoved.addListener(permissionsChanged);
-void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true })
+// Chrome's implicit side-panel toggle can open without granting activeTab.
+void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false })
   .catch((error) => console.error("Could not configure the page controls panel:", error));
+chrome.action.onClicked.addListener((tab) => {
+  if (!tab.id) return;
+  const editor = editors.get(tab.id);
+  void chrome.sidePanel.open({ tabId: tab.id })
+    .catch((error) => console.error("Could not open the page controls panel:", error));
+  editor?.postMessage({ type: "REFRESH_COUNTS" });
+});
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (changeInfo.status === "loading") {
     void chrome.action.setTitle({ tabId, title: "Open StanBlocksAds" })
       .catch(() => console.warn("Could not reset the tab summary."));
   }
-  if (changeInfo.status === "complete" || changeInfo.url) {
+  if (previewTab === tabId && (changeInfo.status === "complete" || changeInfo.url)) {
     void (async () => {
       const state = await chrome.storage.session.get(PREVIEW_KEY);
       const preview = state[PREVIEW_KEY] as Preview | undefined;
@@ -348,6 +385,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const preview: Preview = { tabId, site: site.hostname, hostname, resourceType, filter, path,
         page: tab.url.split(/[?#]/)[0], status: "pending" };
       await chrome.storage.session.set({ [PREVIEW_KEY]: preview });
+      previewTab = tabId;
       try {
         await chrome.declarativeNetRequest.updateSessionRules({ addRules: [rule] });
         await chrome.tabs.reload(tabId);
@@ -371,7 +409,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     ])
       .then(([settings, enabled, state, session]) => sendResponse({
         settings, enabled: [...enabled, ...settings.subscriptions.filter((s) => !core(s.id) || settings.lists[s.id])
-          .map((s) => core(s.id) ? s.id : "subscription")], listError: state.listError, preview: session[PREVIEW_KEY],
+          .map((s) => core(s.id) ? s.id : "extra list")], listError: state.listError, preview: session[PREVIEW_KEY],
       }))
       .catch((error: unknown) => sendResponse({ error: String(error) }));
     return true;

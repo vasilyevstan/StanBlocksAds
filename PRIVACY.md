@@ -1,6 +1,6 @@
 # StanBlocksAds privacy policy
 
-Effective December 16, 2026 · Version 1.1.0
+Effective December 17, 2026 · Version 1.2.0
 
 StanBlocksAds filters ads, trackers and other unwanted page elements. It
 does not require an account, run analytics, sell data, or send your browsing
@@ -18,14 +18,14 @@ history, page contents or personal filters to the developer.
   checks player state and available skip controls. This processing stays in
   your browser. The extension does not record screenshots or keystrokes.
 - Chrome stores your preferences, paused or selected sites, saved and
-  disabled rules, subscription URLs, list metadata and downloaded filter
+  disabled rules, list URLs, list metadata and downloaded filter
   data locally. Rules you enter can contain URLs or other sensitive text.
-  Avoid putting secrets in filters or subscription URLs. There is no
+  Avoid putting secrets in filters or list URLs. There is no
   extension-operated account sync.
 
 ## When information leaves your device
 
-The bundled filters work without an update service. When you subscribe,
+The bundled filters work without an update service. When you turn on an extra list,
 choose **Update now**, or turn on daily updates, the browser requests filter
 data directly from the relevant publishers. Depending on your selections,
 these include EasyList (easylist.to), Fanboy (secure.fanboy.co.nz),
@@ -43,7 +43,7 @@ under that site's own privacy practices.
 
 ## Retention and control
 
-You can edit or remove rules and site exceptions, unsubscribe from lists,
+You can edit or remove rules and site exceptions, turn off extra lists,
 switch back to bundled lists and disable daily updates in Settings. Revoke
 site access in Chrome's extension settings. Temporary network previews use
 session storage and are cleared on completion, cancellation or session end.

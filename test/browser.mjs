@@ -17,14 +17,15 @@ await mkdir(profile, { recursive: true });
 const manifestPath = join(extensionPath, "manifest.json");
 const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
 manifest.host_permissions = ["http://*/*", "https://*/*"];
-// A headless tab cannot grant activeTab by clicking the browser toolbar.
+// The editor harness below runs panel.html in a separate tab. Test the real
+// toolbar grant first in the unmodified extension, without this permission.
 manifest.permissions.push("declarativeNetRequestFeedback");
 delete manifest.optional_host_permissions;
 await writeFile(manifestPath, JSON.stringify(manifest));
 let imageRequests = 0;
 const server = createServer((request, response) => {
   if (fixtureResponse(request, response)) return;
-  if (request.url === "/pixel.png") {
+  if (request.url === "/pixel.png" || request.url === "/count.png") {
     imageRequests++;
     response.writeHead(200, { "content-type": "image/gif", "cache-control": "no-store" });
     response.end(Buffer.from("R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=", "base64"));
@@ -39,12 +40,24 @@ assert.ok(address && typeof address !== "string");
 const origin = `http://news.test:${address.port}`;
 let context;
 let resources;
+async function menuExists(worker, menuId) {
+  return worker.evaluate((id) => new Promise((resolve, reject) => {
+    chrome.contextMenus.update(id, {}, () => {
+      const error = chrome.runtime.lastError;
+      if (!error) resolve(true);
+      else if (error.message.includes("Cannot find menu item")) resolve(false);
+      else reject(new Error(error.message));
+    });
+  }), menuId);
+}
+const menuIds = ["block-visible", "pick-on-page"];
+
 try {
   const original = join(scratch, "unmodified");
   await cp(resolve("dist"), original, { recursive: true });
   const restricted = await chromium.launchPersistentContext(join(scratch, "no-grant"), {
     channel: "chromium", headless: true, args: [
-      `--disable-extensions-except=${original}`, `--load-extension=${original}`,
+      `--disable-extensions-except=${original}`, `--load-extension=${original}`, "--enable-unsafe-extension-debugging",
       "--host-resolver-rules=MAP * 127.0.0.1", "--no-proxy-server",
     ],
   });
@@ -57,6 +70,17 @@ try {
     assert.ok(options, "a fresh install opens setup");
     assert.equal(await worker.evaluate(async () => (await chrome.scripting.getRegisteredContentScripts()).length), 0);
     await options.locator("#presets input:checked").waitFor();
+    for (const menu of menuIds) assert.ok(await menuExists(worker, menu), `${menu} registered without cleanup permission`);
+    for (const id of ["contextMenu", "badge", "panelCount"]) {
+      assert.ok(await options.isChecked(`#${id}`));
+    }
+    assert.equal(await options.locator("main section:visible").count(), 1);
+    await options.getByRole("link", { name: "Extra filters" }).click();
+    await options.locator("#lists").waitFor();
+    assert.doesNotMatch(await options.innerText("body"), /subscrib|subscription/i);
+    assert.equal(await options.textContent("#threats"), "Turn on");
+    await options.getByRole("link", { name: "My rules" }).click();
+    await options.locator("#editor summary").first().click();
     await options.fill("#rules", "||ads.test^$image");
     await options.click("#save-rules");
     await options.waitForFunction(() => document.querySelector("#rule-status").textContent.includes("saved locally"));
@@ -66,6 +90,33 @@ try {
     assert.equal((await failure).failure().errorText, "net::ERR_BLOCKED_BY_CLIENT");
     assert.ok(await site.locator(".ad-slot").isVisible());
     assert.ok(await site.locator("#content").isVisible());
+    await site.bringToFront();
+    const id = await worker.evaluate(async (url) => (await chrome.tabs.query({})).find((t) => t.url === url).id, site.url());
+    await assert.rejects(worker.evaluate((tabId) => chrome.declarativeNetRequest.getMatchedRules({ tabId }), id), /activeTab/);
+    const newHit = site.waitForEvent("requestfailed", (r) => r.url().endsWith("/count.png"));
+    await site.evaluate((port) => { document.querySelector("#pixel").src = `http://ads.test:${port}/count.png`; }, address.port);
+    assert.equal((await newHit).failure().errorText, "net::ERR_BLOCKED_BY_CLIENT");
+    const browserSession = await restricted.browser().newBrowserCDPSession();
+    const { targetInfos } = await browserSession.send("Target.getTargets", { filter: [{ type: "tab" }] });
+    const target = targetInfos.find((t) => t.url === site.url());
+    assert.ok(target);
+    await browserSession.send("Extensions.triggerAction", { id: new URL(worker.url()).host, targetId: target.targetId });
+    await options.waitForFunction(async () =>
+      (await chrome.runtime.getContexts({ contextTypes: ["SIDE_PANEL"] })).length > 0, null, { timeout: 10000 });
+    const matched = await worker.evaluate((tabId) => chrome.declarativeNetRequest.getMatchedRules({ tabId }), id);
+    const custom = matched.rulesMatchedInfo.filter(({ rule }) => rule.rulesetId === "_dynamic").length;
+    assert.ok(custom > 0);
+    const expected = `Other: ${custom}`;
+    const titleDeadline = Date.now() + 10000;
+    let title;
+    do {
+      title = await worker.evaluate((tabId) => chrome.action.getTitle({ tabId }), id);
+      if (title.endsWith(expected)) break;
+      await delay(50);
+    } while (Date.now() < titleDeadline);
+    assert.ok(title.endsWith(expected), `Expected ${expected} in toolbar title: ${title}`);
+    await browserSession.detach();
+    console.log("PASS unmodified toolbar grant, real side panel, statistics and menu registration");
   } finally {
     await restricted.close();
   }
@@ -100,10 +151,12 @@ try {
     return { enabled: response.enabled, hasSettings: Boolean(response.settings) };
   });
   assert.equal(state.hasSettings, true);
-  await extensionPage.check("#advanced");
+  await extensionPage.locator("summary", { hasText: "Developer tools" }).click();
   await extensionPage.check("#devtools");
+  await extensionPage.locator("#adjust summary").click();
   await extensionPage.check("#distractions");
   await extensionPage.uncheck("#badge");
+  await extensionPage.uncheck("#contextMenu");
   await extensionPage.locator('input[name="preset"][value="strict"]').check();
   async function saveOptions() {
     await extensionPage.getByRole("button", { name: "Save settings" }).click();
@@ -111,6 +164,10 @@ try {
     assert.match(await extensionPage.textContent("#status"), /Settings saved/);
   }
   await saveOptions();
+  for (const menu of menuIds) assert.equal(await menuExists(worker, menu), false);
+  await extensionPage.check("#contextMenu");
+  await saveOptions();
+  for (const menu of menuIds) assert.ok(await menuExists(worker, menu));
   const configured = await extensionPage.evaluate(async () =>
     (await chrome.runtime.sendMessage({ type: "GET_STATE" })).settings);
   assert.equal(configured.preset, "strict", "first-run settings should persist the chosen preset");
@@ -135,6 +192,14 @@ try {
   assert.equal(await extensionPage.evaluate(async () => (await chrome.storage.local.get("settings")).settings.lists.cookies), false);
   await page.reload();
   await page.waitForFunction(() => getComputedStyle(document.querySelector(".ad-slot")).display === "none");
+  await page.evaluate(() => document.body.insertAdjacentHTML("beforeend",
+    '<aside class="adbox">Ad</aside><aside class="advertising">Ad</aside><aside class="advertising-policy">Policy</aside><article class="advertising">News</article>'));
+  for (const selector of ["aside.adbox", "aside.advertising"]) {
+    await page.locator(selector).waitFor({ state: "hidden" });
+    assert.equal(await page.locator(selector).count(), 1);
+  }
+  assert.ok(await page.locator("aside.advertising-policy").isVisible());
+  assert.ok(await page.locator("article.advertising").isVisible());
   if (!await page.locator("#CookieConsentContainer").isVisible()) {
     console.log("Unexpected cookie hiding:", await worker.evaluate(() => chrome.declarativeNetRequest.getEnabledRulesets()),
       await page.locator("#CookieConsentContainer").evaluate((node) => [...document.styleSheets]
@@ -153,6 +218,8 @@ try {
   assert.equal((await banner.locator("header").boundingBox()).y, 0);
   assert.ok(await banner.locator("main").isVisible());
   await banner.close();
+  await extensionPage.getByRole("link", { name: "My rules" }).click();
+  await extensionPage.locator("#editor summary").first().click();
   await extensionPage.setInputFiles("#import", { name: "example.txt", mimeType: "text/plain",
     buffer: Buffer.from("||ads.test^$image\n@@||news.test/*^$document\nnews.test##.sba-e2e-target") });
   await extensionPage.waitForFunction(() => document.querySelector("#rules").value.includes("$document"));
@@ -178,8 +245,12 @@ try {
   assert.equal(await extensionPage.inputValue("#disabled"), "@@||news.test/*^$document\n");
   await extensionPage.locator("summary", { hasText: "Block only" }).click();
   await extensionPage.fill("#only", "news.test");
+  await extensionPage.getByRole("link", { name: "Protection", exact: true }).click();
+  await extensionPage.getByRole("link", { name: "My rules" }).click();
+  assert.equal(await extensionPage.inputValue("#only"), "news.test");
   await extensionPage.click("#save-rules");
   await extensionPage.waitForFunction(() => document.querySelector("#rule-status").textContent.includes("2 rules saved"));
+  assert.ok(await extensionPage.locator("#scope").isVisible());
   const selectedBlock = page.waitForEvent("requestfailed", (r) => r.url().endsWith("/pixel.png"));
   await page.reload();
   assert.equal((await selectedBlock).failure().errorText, "net::ERR_BLOCKED_BY_CLIENT");
@@ -238,6 +309,7 @@ try {
   await panelPage.waitForFunction(() => document.querySelector("#status").textContent.includes("Click an item"));
   await page.locator(".sba-e2e-target").click();
   await panelPage.waitForFunction(() => !document.querySelector("#save-cosmetic").disabled);
+  await panelPage.locator("summary", { hasText: "Edit selector" }).click();
   await panelPage.fill("#selector", "body");
   await panelPage.waitForFunction(() => document.querySelector("#matches").textContent === "Invalid selector");
   assert.ok(await panelPage.locator("#save-cosmetic").isDisabled());
@@ -276,6 +348,7 @@ try {
     (await chrome.runtime.sendMessage({ type: "GET_STATE" })).settings.customCosmetic);
   assert.equal(cosmeticsAfterUndo.length, 0, "undo removes the saved cosmetic rule");
 
+  await panelPage.locator("#network summary").click();
   await panelPage.locator("#hostname").fill("ads.test");
   const beforeTest = imageRequests;
   const blockedImage = page.waitForEvent("requestfailed", (r) => r.url().endsWith("/pixel.png"));
@@ -310,8 +383,21 @@ try {
   const currentFailure = page.waitForEvent("requestfailed", (r) => r.url().endsWith("/pixel.png"));
   await page.reload();
   assert.equal((await currentFailure).failure().errorText, "net::ERR_BLOCKED_BY_CLIENT");
+  // The parser can start an image before navigation commits. Measure a fresh
+  // match on the committed document, not a guess about navigation attribution.
+  const ruleId = savedRules.find((rule) => rule.condition.urlFilter === "||ads.test^").id;
+  const customHits = () => worker.evaluate(async ({ tabId, ruleId }) =>
+    (await chrome.declarativeNetRequest.getMatchedRules({ tabId })).rulesMatchedInfo
+      .filter(({ rule }) => rule.rulesetId === "_dynamic" && rule.ruleId === ruleId).length, { tabId, ruleId });
+  const baseline = await customHits();
+  const countFailure = page.waitForEvent("requestfailed", (r) => r.url().endsWith("/count.png"));
+  await page.evaluate((port) => { document.querySelector("#pixel").src = `http://ads.test:${port}/count.png`; }, address.port);
+  assert.equal((await countFailure).failure().errorText, "net::ERR_BLOCKED_BY_CLIENT");
+  assert.equal(await customHits(), baseline + 1, "Chrome attributed one new block to the selected tab");
   await panelPage.click("#refresh-count");
-  await panelPage.waitForFunction(() => Number(document.querySelector("#other-count").textContent) > 0);
+  await panelPage.waitForFunction(() => !document.querySelector("#refresh-count").disabled);
+  assert.ok(await panelPage.locator("#breakdown").isVisible(), await panelPage.innerText("#blocked"));
+  assert.equal(await panelPage.textContent("#other-count"), String(baseline + 1), await panelPage.innerText("#blocked"));
   const tooltip = await worker.evaluate((id) => chrome.action.getTitle({ tabId: id }), tabId);
   assert.match(tooltip, /blocked at last check/);
   const other = await context.newPage();
@@ -374,6 +460,8 @@ try {
   console.log("PASS simulated YouTube ad slot, skip eligibility, playback controls and pause");
 
   if (process.argv.includes("--benchmark")) {
+    await extensionPage.getByRole("link", { name: "Protection", exact: true }).click();
+    await extensionPage.locator("#general").waitFor();
     await benchmark(page, extensionPage, address.port, JSON.parse(await readFile(join(extensionPath, "report.json"), "utf8")), args);
   }
 } finally {
