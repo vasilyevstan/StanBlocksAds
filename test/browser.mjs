@@ -52,6 +52,17 @@ async function menuExists(worker, menuId) {
 }
 const menuIds = ["block-visible", "pick-on-page"];
 
+async function waitForTitle(worker, tabId, expected) {
+  const deadline = Date.now() + 10000;
+  let title;
+  do {
+    title = await worker.evaluate((id) => chrome.action.getTitle({ tabId: id }), tabId);
+    if (title.includes(expected)) return title;
+    await delay(50);
+  } while (Date.now() < deadline);
+  assert.fail(`Expected ${expected} in toolbar title: ${title}`);
+}
+
 try {
   const original = join(scratch, "unmodified");
   await cp(resolve("dist"), original, { recursive: true });
@@ -92,6 +103,10 @@ try {
     assert.ok(await site.locator("#content").isVisible());
     await site.bringToFront();
     const id = await worker.evaluate(async (url) => (await chrome.tabs.query({})).find((t) => t.url === url).id, site.url());
+    const firstHover = await waitForTitle(worker, id, "news.test");
+    assert.match(firstHover, /news\.test\nClick to see what the shield caught\./);
+    assert.match(firstHover, /Right-click the shield/);
+    assert.doesNotMatch(firstHover, /last check/);
     await assert.rejects(worker.evaluate((tabId) => chrome.declarativeNetRequest.getMatchedRules({ tabId }), id), /activeTab/);
     const newHit = site.waitForEvent("requestfailed", (r) => r.url().endsWith("/count.png"));
     await site.evaluate((port) => { document.querySelector("#pixel").src = `http://ads.test:${port}/count.png`; }, address.port);
@@ -106,15 +121,8 @@ try {
     const matched = await worker.evaluate((tabId) => chrome.declarativeNetRequest.getMatchedRules({ tabId }), id);
     const custom = matched.rulesMatchedInfo.filter(({ rule }) => rule.rulesetId === "_dynamic").length;
     assert.ok(custom > 0);
-    const expected = `Other: ${custom}`;
-    const titleDeadline = Date.now() + 10000;
-    let title;
-    do {
-      title = await worker.evaluate((tabId) => chrome.action.getTitle({ tabId }), id);
-      if (title.endsWith(expected)) break;
-      await delay(50);
-    } while (Date.now() < titleDeadline);
-    assert.ok(title.endsWith(expected), `Expected ${expected} in toolbar title: ${title}`);
+    const title = await waitForTitle(worker, id, `Potential threats: Off · Other: ${custom}\n`);
+    assert.match(title, /news\.test\n\d+ requests? blocked at last check/);
     await browserSession.detach();
     console.log("PASS unmodified toolbar grant, real side panel, statistics and menu registration");
   } finally {
@@ -157,6 +165,7 @@ try {
   await extensionPage.check("#distractions");
   await extensionPage.uncheck("#badge");
   await extensionPage.uncheck("#contextMenu");
+  await extensionPage.uncheck("#panelCount");
   await extensionPage.locator('input[name="preset"][value="strict"]').check();
   async function saveOptions() {
     await extensionPage.getByRole("button", { name: "Save settings" }).click();
@@ -165,9 +174,12 @@ try {
   }
   await saveOptions();
   for (const menu of menuIds) assert.equal(await menuExists(worker, menu), false);
+  assert.doesNotMatch(await waitForTitle(worker, tabId, "Statistics are off"), /Right-click/);
   await extensionPage.check("#contextMenu");
+  await extensionPage.check("#panelCount");
   await saveOptions();
   for (const menu of menuIds) assert.ok(await menuExists(worker, menu));
+  assert.match(await waitForTitle(worker, tabId, "Right-click the shield"), /what the shield caught/);
   const configured = await extensionPage.evaluate(async () =>
     (await chrome.runtime.sendMessage({ type: "GET_STATE" })).settings);
   assert.equal(configured.preset, "strict", "first-run settings should persist the chosen preset");
@@ -293,6 +305,7 @@ try {
   await page.waitForLoadState();
   assert.ok(await page.locator(".ad-slot").isVisible());
   assert.ok(await panelPage.locator("#pick").isDisabled());
+  assert.match(await waitForTitle(worker, tabId, "Filtering paused"), /Resume this site/);
   await panelPage.getByRole("button", { name: "Resume this site" }).click();
   await panelPage.getByRole("button", { name: "Pause this site" }).waitFor();
   await page.waitForFunction(() => getComputedStyle(document.querySelector(".ad-slot")).display === "none");
@@ -398,7 +411,7 @@ try {
   await panelPage.waitForFunction(() => !document.querySelector("#refresh-count").disabled);
   assert.ok(await panelPage.locator("#breakdown").isVisible(), await panelPage.innerText("#blocked"));
   assert.equal(await panelPage.textContent("#other-count"), String(baseline + 1), await panelPage.innerText("#blocked"));
-  const tooltip = await worker.evaluate((id) => chrome.action.getTitle({ tabId: id }), tabId);
+  const tooltip = await waitForTitle(worker, tabId, `Other: ${baseline + 1}\n`);
   assert.match(tooltip, /blocked at last check/);
   const other = await context.newPage();
   await other.goto(`http://other.test:${address.port}/`);

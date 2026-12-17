@@ -1,8 +1,9 @@
 # StanBlocksAds
 
 A local-first Manifest V3 ad and tracker blocker for personal desktop Chrome
-installations where extensions are permitted. It is not published to the
-Chrome Web Store and does not use telemetry, remote code, or account sync.
+installations where extensions are permitted. It is distributed as an
+unlisted Chrome Web Store item for personal and family use, and can also be
+loaded unpacked. It does not use telemetry, remote code, or account sync.
 
 > **Managed Chrome:** A new extension name, local install, or custom build does
 > not bypass organization policy. Use it at work only with IT authorization.
@@ -22,7 +23,7 @@ Chrome Web Store and does not use telemetry, remote code, or account sync.
 Use the extension only on devices and browsers where its installation is
 permitted. To update, run `npm run build` again and press **Reload** on the
 extension. The build needs an internet connection. `npm run package` creates
-`StanBlocksAds-1.2.0.zip` from the last public-list build. Extract it before
+`StanBlocksAds-1.2.1.zip` from the last public-list build. Extract it before
 loading on a second permitted computer. Keep the previous directory for
 rollback: replace the files in place and reload. Device settings stay local.
 
@@ -62,7 +63,8 @@ rollback: replace the files in place and reload. Device settings stay local.
   Unsupported filters are reported by line.
   Custom rules, permissions and exceptions
   stay on the device and are never included in the repository or release zip.
-- The blue shield shows Chrome's native per-tab action count. Open it for
+- The blue shield shows Chrome's native per-tab action count. Hover for a
+  site-specific tip, or to see why filtering is paused. Click the shield for
   a snapshot of network blocks by list (ads, trackers, potential threats,
   other). Page reloads and **Refresh** update the breakdown and tooltip. It excludes allows
   and hidden elements. It counts repeated requests, not unique domains.

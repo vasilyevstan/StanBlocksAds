@@ -3,6 +3,7 @@ import { youtubeHosts } from "../shared/youtube.js";
 import { convertFilters, cosmeticsForHost, indexCosmetics, type CosmeticRule, type NetworkRule } from "../shared/filters.js";
 import { core, pruneLists, readLists, updateSubscriptions } from "./subscriptions.js";
 import { numberRules } from "../shared/stats.js";
+import { toolbarTitle } from "../shared/toolbar.js";
 
 const RULESET_IDS = chrome.runtime.getManifest().declarative_net_request?.rule_resources
   ?.map((resource) => resource.id) ?? [];
@@ -13,6 +14,7 @@ type Preview = {
   resourceType: string; status: "pending" | "complete"; page: string;
 };
 let applyQueue = Promise.resolve();
+let titleSettings: Settings | undefined;
 let cosmeticIndex: Promise<Record<string, CosmeticRule[]>> | undefined;
 
 let extraIndex: Promise<Record<string, CosmeticRule[]>> | undefined;
@@ -136,6 +138,13 @@ function scheduleApplyLists(change?: Change, prune = false): Promise<void> {
       await syncMenu(next.controls.contextMenu);
       await applyLists(next);
       await chrome.storage.local.set({ settings: next });
+      titleSettings = next;
+      if (previous.controls.contextMenu !== next.controls.contextMenu ||
+          previous.controls.panelCount !== next.controls.panelCount) {
+        void chrome.tabs.query({ url: ["http://*/*", "https://*/*"] }).then((tabs) => {
+          for (const tab of tabs) if (tab.id !== undefined) resetTitle(tab.id, tab.url);
+        }).catch((error) => console.warn("Could not refresh toolbar tips:", error));
+      }
     } catch (error) {
       if (change) {
         await syncMenu(previous.controls.contextMenu);
@@ -283,10 +292,23 @@ chrome.action.onClicked.addListener((tab) => {
   editor?.postMessage({ type: "REFRESH_COUNTS" });
 });
 
-chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (changeInfo.status === "loading") {
-    void chrome.action.setTitle({ tabId, title: "Open StanBlocksAds" })
-      .catch(() => console.warn("Could not reset the tab summary."));
+async function resetTitle(tabId: number, url?: string) {
+  try {
+    let title = "StanBlocksAds\nOpen a website to use the shield.";
+    if (url && /^https?:/.test(url)) {
+      // Only read storage on the first navigation after a worker restart.
+      titleSettings ??= await getSettings();
+      title = toolbarTitle(new URL(url), titleSettings);
+    }
+    await chrome.action.setTitle({ tabId, title });
+  } catch (error) {
+    console.warn("Could not reset the tab summary:", error);
+  }
+}
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.status === "loading" || changeInfo.url) {
+    void resetTitle(tabId, changeInfo.url ?? tab.url);
   }
   if (previewTab === tabId && (changeInfo.status === "complete" || changeInfo.url)) {
     void (async () => {

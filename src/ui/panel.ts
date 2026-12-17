@@ -1,5 +1,6 @@
-import { domainMatches, getSettings, saveSettings, siteExcluded } from "../shared/settings.js";
+import { domainMatches, getSettings, saveSettings, siteExcluded, type Settings } from "../shared/settings.js";
 import { countBlocks } from "../shared/stats.js";
+import { toolbarTitle } from "../shared/toolbar.js";
 import { validUserSelector } from "./selectors.js";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -69,10 +70,16 @@ async function validateDraft(): Promise<void> {
   }
 }
 
-let panelCount = false;
+let page: URL;
+let panelSettings: Settings;
 let snapshot = 0;
+async function updateTitle(id: number, title: string) {
+  await chrome.action.setTitle({ tabId: id, title })
+    .catch((error) => console.warn("Could not update toolbar title:", error));
+}
+
 async function showBlocked(id: number) {
-  if (!panelCount) return;
+  if (!panelSettings?.controls.panelCount) return;
   const request = ++snapshot;
   $("blocked").hidden = false;
   $("refresh-count").setAttribute("disabled", "");
@@ -83,6 +90,7 @@ async function showBlocked(id: number) {
       getSettings(),
     ]);
     if (request !== snapshot) return;
+    panelSettings = settings;
     const count = countBlocks(matches.rulesMatchedInfo, report.lists);
     const threatsOn = settings.subscriptions.some((s) => s.id === "threats");
     const threats = threatsOn || count.threats ? String(count.threats) : "Off";
@@ -95,15 +103,16 @@ async function showBlocked(id: number) {
     $("breakdown").hidden = false;
     $("count-note").textContent = `Blocked requests, not hidden items. ${threatsOn
       ? "A threat match does not mean infection." : "Turn on the threat list in Extra filters for threat counts."}`;
-    await chrome.action.setTitle({ tabId: id, title: `StanBlocksAds · ${count.total} blocked at last check\nAds: ${count.ads} · Trackers: ${count.trackers} · Potential threats: ${threats} · Other: ${count.other}` })
-      .catch((error) => console.warn("Could not update toolbar title:", error));
+    await updateTitle(id, toolbarTitle(page, settings, count));
   } catch (error) {
     if (request !== snapshot) return;
     $("breakdown").hidden = true;
     $("total").textContent = "Counts unavailable";
-    $("count-note").textContent = /quota|MAX_GETMATCHEDRULES/i.test(String(error))
+    const limited = /quota|MAX_GETMATCHEDRULES/i.test(String(error));
+    $("count-note").textContent = limited
       ? "Chrome limits frequent checks. Try Refresh later."
       : "Click the StanBlocksAds shield in Chrome’s toolbar on this page to grant access, then refresh.";
+    await updateTitle(id, toolbarTitle(page, panelSettings, limited ? "limited" : "unavailable"));
   } finally {
     if (request === snapshot) $("refresh-count").removeAttribute("disabled");
   }
@@ -114,13 +123,14 @@ async function start(): Promise<void> {
   try {
     const tab = await activeTab();
     tabId = tab.id!;
-    hostname = new URL(tab.url!).hostname;
+    page = new URL(tab.url!);
+    hostname = page.hostname;
     $("site").textContent = hostname;
     const state = await chrome.runtime.sendMessage({ type: "GET_STATE" });
     if (state.error) throw new Error(state.error);
     const manual = state.settings.pausedSites.some((s: string) => domainMatches(hostname, s));
-    paused = siteExcluded(state.settings, new URL(tab.url!));
-    panelCount = state.settings.controls.panelCount;
+    paused = siteExcluded(state.settings, page);
+    panelSettings = state.settings;
     void showBlocked(tabId);
     $("pause-site").toggleAttribute("disabled", paused && !manual);
     $("pause-site").textContent = paused ? "Resume this site" : "Pause this site";
@@ -343,6 +353,7 @@ if (!new URLSearchParams(location.search).has("tabId")) {
 }
 chrome.tabs.onUpdated.addListener((id, change) => {
   if (id !== tabId) return;
+  if (change.status === "loading" || change.url) snapshot++;
   if (change.url) location.reload();
   else if (change.status === "complete") void showBlocked(id);
 });
