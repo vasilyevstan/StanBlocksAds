@@ -27,7 +27,7 @@ function skip(result: Conversion, reason: string): void {
 }
 
 function validSelector(selector: string): boolean {
-  if (!selector || selector.length > 1000 || /[{};@]|\/\*|^\+js\(|^(\*|body|html|:root)$|url\s*\(/i.test(selector)) return false;
+  if (!selector || selector.length > 1000 || /[{};@]|\/\*|^\+js\(|(^|,)\s*(\*|body|html|:root)\s*(,|$)|url\s*\(/i.test(selector)) return false;
   if (typeof document === "undefined") return !/url\s*\(|:has-text|:-abp-|:xpath/i.test(selector);
   try {
     document.createDocumentFragment().querySelector(selector);

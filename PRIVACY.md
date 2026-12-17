@@ -1,6 +1,6 @@
 # StanBlocksAds privacy policy
 
-Effective December 17, 2026 · Version 1.2.1
+Effective December 17, 2026 · Version 1.3.0
 
 StanBlocksAds filters ads, trackers and other unwanted page elements. It
 does not require an account, run analytics, sell data, or send your browsing
@@ -13,6 +13,13 @@ history, page contents or personal filters to the developer.
   apply site exceptions, keep previews on the selected page and show the
   current site's status in the shield's tooltip. It uses
   matched rule IDs to display network counts, not to build a browsing log.
+- With site access, the extension notices which requests Chrome blocked in each
+  tab (Chrome's `webRequest` error events) to show live counts and the servers
+  they came from. It keeps only the server name, resource type, frame number
+  and a count, in memory and session storage. This is cleared when the tab
+  navigates to a new page or closes, and when the browser session ends. It does
+  not keep full addresses or query strings, read request or page contents, or
+  change requests.
 - With page access, cleanup examines page elements, attributes and visibility.
   The picker uses the element you select, its CSS selector and, where
   applicable, an image or frame host and path. The optional YouTube feature

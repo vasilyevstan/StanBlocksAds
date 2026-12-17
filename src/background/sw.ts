@@ -1,8 +1,8 @@
-import { domainMatches, getSettings, siteExcluded, type Settings } from "../shared/settings.js";
+import { domainMatches, getSettings, pausedEntry, siteExcluded, type Settings } from "../shared/settings.js";
 import { youtubeHosts } from "../shared/youtube.js";
 import { convertFilters, cosmeticsForHost, indexCosmetics, type CosmeticRule, type NetworkRule } from "../shared/filters.js";
 import { core, pruneLists, readLists, updateSubscriptions } from "./subscriptions.js";
-import { numberRules } from "../shared/stats.js";
+import { blockedHosts, numberRules, recordBlock, type BlockLog } from "../shared/stats.js";
 import { toolbarTitle } from "../shared/toolbar.js";
 
 const RULESET_IDS = chrome.runtime.getManifest().declarative_net_request?.rule_resources
@@ -61,15 +61,18 @@ async function pageRules(url: URL, tokens: string[], initial: boolean) {
   return { selectors, cookies };
 }
 
+// Saved rules and their one-tab test must win and lose against list rules in the same way.
+function customPriority(rule: NetworkRule): number {
+  return rule.action.type === "allowAllRequests" ? 10000 : 100 + (rule.priority ?? 1);
+}
+
 async function applyLists(settings: Settings): Promise<void> {
   const lists = await readLists(settings);
   const replaced = new Set(settings.subscriptions.map((s) => s.id));
   const enableRulesetIds = RULESET_IDS.filter((id) => core(id) && settings.lists[id] && !replaced.has(id));
   const custom = convertFilters(settings.customFilters, 100000);
   if (custom.lineErrors.length) throw new Error("Check the custom filter syntax before saving.");
-  for (const rule of custom.network) {
-    rule.priority = rule.action.type === "allowAllRequests" ? 10000 : 100 + (rule.priority ?? 1);
-  }
+  for (const rule of custom.network) rule.priority = customPriority(rule);
   const addRules: NetworkRule[] = numberRules([{ id: "custom", network: custom.network }, ...lists]);
   if (settings.pausedSites.length || settings.onlySites.length) {
     const scope = settings.onlySites.length ? { excludedRequestDomains: settings.onlySites } : { requestDomains: settings.pausedSites };
@@ -117,14 +120,45 @@ async function syncMenu(enabled: boolean) {
     const create = (item: chrome.contextMenus.CreateProperties) =>
       new Promise<void>((resolve, reject) => chrome.contextMenus.create(item, () =>
         chrome.runtime.lastError ? reject(new Error(chrome.runtime.lastError.message)) : resolve()));
-    await create({
-      id: "block-visible", title: "Block this ad with StanBlocksAds",
-      contexts: ["page", "selection", "image", "video", "link", "frame", "audio"],
-      documentUrlPatterns: ["http://*/*", "https://*/*"],
-    });
+    const page = { contexts: pageContexts, documentUrlPatterns: ["http://*/*", "https://*/*"] };
+    await create({ id: "block-visible", title: "Block this ad…", ...page });
+    await create({ id: "allow-blocked", title: "Allow something blocked here…", ...page });
+    await create({ id: "toggle-site", title: "Pause on this site", ...page });
     await create({ id: "pick-on-page", title: "Pick an ad on this page", contexts: ["action"] });
+    await create({ id: "toggle-site-action", title: "Pause on this site", contexts: ["action"] });
   }
   menuEnabled = enabled;
+  if (enabled) await syncSiteMenu();
+}
+
+const pageContexts = ["page", "selection", "image", "video", "link", "frame", "audio"] as
+  [`${chrome.contextMenus.ContextType}`, ...`${chrome.contextMenus.ContextType}`[]];
+// Chrome has one menu for all tabs, so follow the focused window's active tab.
+async function syncSiteMenu(url?: string) {
+  if (!menuEnabled) return;
+  try {
+    url ??= (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.url;
+    titleSettings ??= await getSettings();
+    let title = "Pause on this site";
+    let enabled = Boolean(url && /^https?:/.test(url));
+    if (enabled) {
+      const page = new URL(url!);
+      const paused = pausedEntry(titleSettings, page.hostname);
+      if (paused) title = paused === page.hostname ? "Resume on this site" : `Resume on ${paused}`;
+      else if (siteExcluded(titleSettings, page)) {
+        title = "Skipped by My rules";
+        enabled = false;
+      }
+    }
+    for (const id of ["toggle-site", "toggle-site-action"]) {
+      await new Promise<void>((resolve) => chrome.contextMenus.update(id, { title, enabled }, () => {
+        void chrome.runtime.lastError;
+        resolve();
+      }));
+    }
+  } catch (error) {
+    console.warn("Could not update the pause menu:", error);
+  }
 }
 
 type Change = (settings: Settings) => Promise<Settings>;
@@ -139,6 +173,7 @@ function scheduleApplyLists(change?: Change, prune = false): Promise<void> {
       await applyLists(next);
       await chrome.storage.local.set({ settings: next });
       titleSettings = next;
+      void syncSiteMenu();
       if (previous.controls.contextMenu !== next.controls.contextMenu ||
           previous.controls.panelCount !== next.controls.panelCount) {
         void chrome.tabs.query({ url: ["http://*/*", "https://*/*"] }).then((tabs) => {
@@ -260,24 +295,106 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 
 const editors = new Map<number, chrome.runtime.Port>();
-let pendingPick: { tabId: number; frame: boolean; frameUrl?: string; expires: number } | undefined;
-function deliverPick(tabId: number) {
+let pending: { tabId: number; message: object; expires: number } | undefined;
+function deliverPending(tabId: number) {
   const editor = editors.get(tabId);
-  if (editor && pendingPick?.tabId === tabId && pendingPick.expires > Date.now()) {
-    editor.postMessage({ type: "PICK_CONTEXT", frame: pendingPick.frame, frameUrl: pendingPick.frameUrl });
-    pendingPick = undefined;
+  if (editor && pending?.tabId === tabId && pending.expires > Date.now()) {
+    editor.postMessage(pending.message);
+    pending = undefined;
   }
 }
 chrome.contextMenus.onClicked.addListener((info, tab) => {
-  const fromToolbar = info.menuItemId === "pick-on-page";
-  if ((!fromToolbar && info.menuItemId !== "block-visible") || !tab?.id) return;
+  if (tab?.id === undefined || tab.id < 0) return;
   const tabId = tab.id;
-  pendingPick = { tabId, frame: fromToolbar || Boolean(info.frameId),
-    frameUrl: !fromToolbar && info.frameId ? info.frameUrl : undefined, expires: Date.now() + 10000 };
-  void chrome.sidePanel.open({ tabId }).then(() => deliverPick(tabId))
-    .catch(() => { pendingPick = undefined; console.error("Could not open the page controls panel."); });
+  if (info.menuItemId === "toggle-site" || info.menuItemId === "toggle-site-action") {
+    void toggleSite(tabId, tab.url).then(() => chrome.tabs.reload(tabId))
+      .catch((error: unknown) => console.error("Could not change this site's pause:", error));
+    return;
+  }
+  const fromToolbar = info.menuItemId === "pick-on-page";
+  let message: object;
+  if (fromToolbar || info.menuItemId === "block-visible") {
+    message = { type: "PICK_CONTEXT", frame: fromToolbar || Boolean(info.frameId),
+      frameUrl: !fromToolbar && info.frameId ? info.frameUrl : undefined };
+  } else if (info.menuItemId === "allow-blocked") {
+    message = { type: "ALLOW_CONTEXT", frameId: info.frameId ?? 0 };
+  } else return;
+  pending = { tabId, message, expires: Date.now() + 10000 };
+  void chrome.sidePanel.open({ tabId }).then(() => deliverPending(tabId))
+    .catch(() => { pending = undefined; console.error("Could not open the page controls panel."); });
 });
+
+// Toggle the stored pause that covers the tab's top-level site, never a frame's origin.
+async function toggleSite(tabId: number, expectedUrl?: string): Promise<boolean> {
+  if (!Number.isInteger(tabId) || tabId < 0) throw new Error("This page is still loading. Try again in a moment.");
+  const tab = await chrome.tabs.get(tabId);
+  if (!tab.url || !/^https?:/.test(tab.url)) throw new Error("Open a regular web page first.");
+  const hostname = new URL(tab.url).hostname;
+  if (expectedUrl && new URL(expectedUrl).hostname !== hostname) throw new Error("The tab changed sites. Try again.");
+  let paused = false;
+  await removePreview(tabId);
+  await scheduleApplyLists(async (current) => {
+    const entry = pausedEntry(current, hostname);
+    paused = !entry;
+    return { ...current, pausedSites: entry
+      ? current.pausedSites.filter((site) => site !== entry) : [...current.pausedSites, hostname] };
+  });
+  return paused;
+}
+
+// Count blocked requests per tab from Chrome's own error events. This needs site access but no
+// activeTab grant, so counts survive navigation and worker restarts. Nothing leaves the device.
+const BLOCKS = "blocks:";
+const blockLogs = new Map<number, Promise<BlockLog>>();
+const flushes = new Map<number, ReturnType<typeof setTimeout>>();
+let liveAccess: Promise<boolean> | undefined;
+function liveCounts() {
+  return liveAccess ??= chrome.permissions.contains({ origins: ["http://*/*", "https://*/*"] });
+}
+function blockLog(tabId: number): Promise<BlockLog> {
+  let log = blockLogs.get(tabId);
+  if (!log) {
+    const key = BLOCKS + tabId;
+    log = chrome.storage.session.get(key).then((stored) => (stored[key] as BlockLog | undefined) ?? { total: 0, sources: {} });
+    blockLogs.set(tabId, log);
+  }
+  return log;
+}
+function blockSummary(log: BlockLog) {
+  return { total: log.total, hosts: blockedHosts(log), sources: Object.values(log.sources) };
+}
+function scheduleFlush(tabId: number) {
+  if (flushes.has(tabId)) return;
+  flushes.set(tabId, setTimeout(() => {
+    flushes.delete(tabId);
+    void (async () => {
+      const log = await blockLog(tabId);
+      await chrome.storage.session.set({ [BLOCKS + tabId]: log });
+      editors.get(tabId)?.postMessage({ type: "BLOCKS", blocks: blockSummary(log) });
+      const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+      if (tab?.url) await resetTitle(tabId, tab.url);
+    })().catch((error: unknown) => console.warn("Could not update the block count:", error));
+  }, 400));
+}
+chrome.webRequest.onErrorOccurred.addListener((details) => {
+  if (details.tabId < 0 || details.error !== "net::ERR_BLOCKED_BY_CLIENT") return;
+  // Skip requests from a page that is unloading, cached or prerendered: they belong to no visible page.
+  const lifecycle = (details as { documentLifecycle?: string }).documentLifecycle;
+  if (lifecycle && lifecycle !== "active") return;
+  void blockLog(details.tabId).then((log) => {
+    recordBlock(log, details.url, details.type, details.frameId);
+    scheduleFlush(details.tabId);
+  });
+}, { urls: ["<all_urls>"] });
+// Start a new count when the next page's response arrives. The old page can still send requests
+// until then, and those must not be counted against the new page.
+chrome.webRequest.onResponseStarted.addListener((details) => {
+  if (details.tabId < 0) return;
+  blockLogs.set(details.tabId, Promise.resolve({ total: 0, sources: {} }));
+  scheduleFlush(details.tabId);
+}, { urls: ["<all_urls>"], types: ["main_frame"] });
 function permissionsChanged() {
+  liveAccess = undefined;
   void scheduleApplyLists().catch((error: unknown) => console.error("Could not update page filtering permissions:", error));
 }
 chrome.permissions.onAdded.addListener(permissionsChanged);
@@ -286,11 +403,13 @@ chrome.permissions.onRemoved.addListener(permissionsChanged);
 void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false })
   .catch((error) => console.error("Could not configure the page controls panel:", error));
 chrome.action.onClicked.addListener((tab) => {
-  if (!tab.id) return;
-  const editor = editors.get(tab.id);
-  void chrome.sidePanel.open({ tabId: tab.id })
+  if (tab.id === undefined || tab.id < 0) return;
+  const tabId = tab.id;
+  void chrome.sidePanel.open({ tabId })
     .catch((error) => console.error("Could not open the page controls panel:", error));
-  editor?.postMessage({ type: "REFRESH_COUNTS" });
+  // A panel opened before a worker restart reconnects; deliver the refresh when it does.
+  pending = { tabId, message: { type: "REFRESH_COUNTS" }, expires: Date.now() + 10000 };
+  deliverPending(tabId);
 });
 
 async function resetTitle(tabId: number, url?: string) {
@@ -299,7 +418,9 @@ async function resetTitle(tabId: number, url?: string) {
     if (url && /^https?:/.test(url)) {
       // Only read storage on the first navigation after a worker restart.
       titleSettings ??= await getSettings();
-      title = toolbarTitle(new URL(url), titleSettings);
+      const live = await liveCounts() ? blockSummary(await blockLog(tabId)) : undefined;
+      title = toolbarTitle(new URL(url), titleSettings,
+        live && { total: live.total, top: live.hosts.map(({ host, count }) => ({ host, count })) });
     }
     await chrome.action.setTitle({ tabId, title });
   } catch (error) {
@@ -310,6 +431,7 @@ async function resetTitle(tabId: number, url?: string) {
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.status === "loading" || changeInfo.url) {
     void resetTitle(tabId, changeInfo.url ?? tab.url);
+    if (tab.active) void syncSiteMenu(changeInfo.url ?? tab.url);
   }
   if (previewTab === tabId && (changeInfo.status === "complete" || changeInfo.url)) {
     void (async () => {
@@ -326,14 +448,22 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     })().catch((error: unknown) => console.error("Could not clear network preview:", error));
   }
 });
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  void chrome.tabs.get(tabId).then((tab) => syncSiteMenu(tab.url)).catch(() => undefined);
+});
+chrome.windows.onFocusChanged.addListener((windowId) => {
+  if (windowId !== chrome.windows.WINDOW_ID_NONE) void syncSiteMenu();
+});
 chrome.tabs.onRemoved.addListener((tabId) => {
+  blockLogs.delete(tabId);
+  void chrome.storage.session.remove(BLOCKS + tabId);
   void removePreview(tabId).catch((error: unknown) => console.error("Could not clear closed-tab preview:", error));
 });
 chrome.runtime.onConnect.addListener((port) => {
   if (!port.name.startsWith("editor:")) return;
   const tabId = Number(port.name.slice(7));
   editors.set(tabId, port);
-  deliverPick(tabId);
+  deliverPending(tabId);
   port.onDisconnect.addListener(() => {
     if (editors.get(tabId) !== port) return;
     editors.delete(tabId);
@@ -348,7 +478,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .catch((error: unknown) => sendResponse({ error: String(error) }));
     return true;
   }
-  if (message.type === "PICKED_ELEMENT" || message.type === "PREVIEW_COUNT") {
+  if (message.type === "PICKED_ELEMENT" || message.type === "PREVIEW_COUNT" || message.type === "PICKER_CANCELLED") {
     const tabId = sender.tab?.id;
     if (tabId !== undefined) {
       void chrome.runtime.sendMessage({ ...message, tabId })
@@ -366,25 +496,22 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (message.type === "TOGGLE_SITE") {
-    void (async () => {
-      const tabId = message.tabId as number;
-      const tab = await chrome.tabs.get(tabId);
-      if (!tab.url || !/^https?:/.test(tab.url)) throw new Error("Open a regular web page first.");
-      const hostname = new URL(tab.url).hostname;
-      const settings = await getSettings();
-      const paused = settings.pausedSites.some((s) => hostname === s || hostname.endsWith(`.${s}`));
-      const pausedSites = paused
-        ? settings.pausedSites.filter((s) => hostname !== s && !hostname.endsWith(`.${s}`))
-        : [...settings.pausedSites, hostname];
-      await removePreview(tabId);
-      await scheduleApplyLists(async () => ({ ...settings, pausedSites }));
-      sendResponse({ paused: pausedSites.includes(hostname) });
-    })().catch((error: unknown) => sendResponse({ error: String(error) }));
+    void toggleSite(message.tabId, message.url).then((paused) => sendResponse({ paused }))
+      .catch((error: unknown) => sendResponse({ error: error instanceof Error ? error.message : String(error) }));
+    return true;
+  }
+  if (message.type === "GET_TAB_BLOCKS") {
+    const tabId = message.tabId as number;
+    if (!Number.isInteger(tabId) || tabId < 0) return;
+    void Promise.all([liveCounts(), blockLog(tabId)])
+      .then(([live, log]) => sendResponse({ live, blocks: blockSummary(log) }))
+      .catch((error: unknown) => sendResponse({ error: String(error) }));
     return true;
   }
   if (message.type === "START_NETWORK_PREVIEW") {
     void (async () => {
       const tabId = message.tabId as number;
+      if (!Number.isInteger(tabId) || tabId < 0) throw new Error("This page is still loading. Try again in a moment.");
       const tab = await chrome.tabs.get(tabId);
       if (!tab.url || !/^https?:/.test(tab.url)) throw new Error("Open a regular web page first.");
       const site = new URL(tab.url);
@@ -405,6 +532,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       await recovered;
       await removePreview();
       rule.condition.tabIds = [tabId];
+      rule.priority = customPriority(rule);
       const preview: Preview = { tabId, site: site.hostname, hostname, resourceType, filter, path,
         page: tab.url.split(/[?#]/)[0], status: "pending" };
       await chrome.storage.session.set({ [PREVIEW_KEY]: preview });

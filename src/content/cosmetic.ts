@@ -45,10 +45,14 @@ async function start() {
       const result: { error?: string; selectors: string[]; cookies: string[] } =
         await chrome.runtime.sendMessage({ type: "PAGE_RULES", tokens, initial });
       if (result.error) throw new Error(result.error);
-      if (result.selectors.length) {
+      // A rule that matches the root or body would blank the whole page; skip it.
+      const selectors = result.selectors.filter((s) => {
+        try { return !document.documentElement.matches(s) && !document.body?.matches(s); } catch { return false; }
+      });
+      if (selectors.length) {
         const style = document.createElement("style");
         const cookies = new Set(result.cookies);
-        style.textContent = result.selectors.map((s) =>
+        style.textContent = selectors.map((s) =>
           `${s}{display:none!important;${cookies.has(s) ? "--sba-cookie-hidden:1!important" : ""}}`).join("\n");
         (document.head ?? document.documentElement).append(style);
       }

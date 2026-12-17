@@ -24,6 +24,15 @@ describe("filter conversion", () => {
     expect(cosmeticsForHost(parsed.cosmetic, "news.test")).toEqual([rule]);
   });
 
+  it("rejects cosmetic rules that would hide the page root or body, even inside a group", () => {
+    for (const selector of ["html,body", "body, .ad", ".ad ,html", ":root", "*"]) {
+      expect(convertFilters(`news.test##${selector}`).lineErrors, selector).toHaveLength(1);
+    }
+    const kept = convertFilters('news.test##.card, .sponsor\nnews.test##body > .ad\nnews.test##[title="a, body"]');
+    expect(kept.lineErrors).toEqual([]);
+    expect(kept.cosmetic).toHaveLength(3);
+  });
+
   it("skips unsupported Chrome host wildcards and imports only narrow exceptions from advertising allowlists", () => {
     const { data, skipped } = compileList("[Adblock Plus 3.1]\n||*/loader.js|\n||ad.test^\n@@||images.test^$image\n@@||safe.test^$document\n##.slot\nnews.test#@#.slot", "privacy");
     expect(data.network.map((r) => r.action.type)).toEqual(["allow"]);

@@ -7,7 +7,7 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 const presets: { id: Preset; title: string; detail: string }[] = [
   { id: "conservative", title: "Conservative", detail: "Block ad requests without changing page layouts." },
   { id: "balanced", title: "Balanced", detail: "Block ads and trackers. Hide leftover ad spaces." },
-  { id: "strict", title: "Strict", detail: "Also hide cookie banners and some YouTube ads. May break sites." },
+  { id: "strict", title: "Strict", detail: "Also hide many cookie banners and some YouTube ads. May break sites." },
 ];
 let settings: Awaited<ReturnType<typeof getSettings>>;
 const text = (id: string) => $<HTMLTextAreaElement>(id);
@@ -15,7 +15,7 @@ const control = (id: string) => $<HTMLInputElement>(id);
 const groups = {
   extras: { summaries: "Google AI overviews", distractions: "Pop-ups and floating video ads" },
   controls: { badge: "Show the blocked count on the shield", panelCount: "Show per-tab statistics in the panel",
-    contextMenu: "Add “Block this ad” to the right-click menu" },
+    contextMenu: "Add StanBlocksAds to the right-click menu: block, allow, pause" },
   updates: { automatic: "Update lists daily" },
   developer: { devtools: "Page controls in DevTools", debug: "Debug console counts" },
 };
@@ -173,6 +173,12 @@ $("save").addEventListener("click", async () => {
       }
     }
     const current = await getSettings();
+    const protectionOf = (value: Settings) =>
+      JSON.stringify([value.preset, value.lists, value.features, { ...value.controls, automatic: false }]);
+    // Never write this window's older view of protection over a newer save from another window.
+    if (protectionOf(current) !== protectionOf(settings)) {
+      throw new Error("Protection was changed in another window. Reload Settings, then make your change again.");
+    }
     next.controls.automatic = current.controls.automatic;
     const updated = { ...current, setupComplete: true, lists: next.lists, features: next.features, controls: next.controls, preset: next.preset };
     await saveSettings(updated);
@@ -189,16 +195,33 @@ $("save").addEventListener("click", async () => {
   }
 });
 
+// Check and Save share one validation so Check never approves what Save rejects.
+function rulesProblem(conversion: ReturnType<typeof convertFilters>): string | undefined {
+  if (conversion.lineErrors.length) {
+    return `Correct unsupported lines: ${conversion.lineErrors.slice(0, 5).map((error) => `${error.reason}: ${error.line}`).join(" | ")}`;
+  }
+  if (conversion.cosmetic.some((rule) => !rule.include.length || rule.exception || rule.exclude.length)) {
+    return "Use explicit hostnames for cosmetic rules, such as news.example##.ad. Exceptions and exclusions are not supported here.";
+  }
+  if (text("only").value.toLowerCase().split(/\s+/).filter(Boolean).some((site) => !domain.test(site))) {
+    return "Under Block only on selected domains, use domain names only, without paths or protocols.";
+  }
+  return undefined;
+}
+
 $("preview-rules").addEventListener("click", () => {
   const conversion = convertFilters(($("rules") as HTMLTextAreaElement).value);
+  const problem = rulesProblem(conversion);
+  if (problem) return status("rule-status", `These rules cannot be saved yet. ${problem}`, true);
   const unsupported = Object.entries(conversion.skipped).map(([reason, count]) => `${reason}: ${count}`).join(", ");
-  status("rule-status", `${conversion.network.length} network and ${conversion.cosmetic.length} cosmetic rules parsed.${unsupported ? ` Not imported: ${unsupported}.` : ""}`, !!conversion.lineErrors.length);
+  status("rule-status", `${conversion.network.length} network and ${conversion.cosmetic.length} cosmetic rules parsed.${unsupported ? ` Not imported: ${unsupported}.` : ""}`);
 });
 
 async function saveRules() {
   const conversion = convertFilters(text("rules").value, 100000);
-  if (conversion.lineErrors.length) {
-    $("rule-status").textContent = `Rules not saved. Correct unsupported lines: ${conversion.lineErrors.slice(0, 5).map((error) => `${error.reason}: ${error.line}`).join(" | ")}`;
+  const problem = rulesProblem(conversion);
+  if (problem) {
+    $("rule-status").textContent = `Rules not saved. ${problem}`;
     $("rule-status").classList.add("error");
     return;
   }
@@ -206,11 +229,6 @@ async function saveRules() {
   if (old.customFilters !== settings.customFilters || old.disabledFilters !== settings.disabledFilters ||
       old.onlySites.join("\n") !== settings.onlySites.join("\n") || JSON.stringify(old.customCosmetic) !== savedVisual) {
     throw new Error("Rules changed elsewhere. Copy any edits, then reload Settings.");
-  }
-  if (conversion.cosmetic.some((rule) => !rule.include.length || rule.exception || rule.exclude.length)) {
-    $("rule-status").textContent = "Use explicit hostnames for imported cosmetic filters. Exceptions and exclusions are not supported in imports.";
-    $("rule-status").classList.add("error");
-    return;
   }
   const newCosmetic = conversion.cosmetic.flatMap((rule) => {
     return rule.include.map((hostname) => ({ hostname, selector: rule.selector }));
@@ -222,7 +240,6 @@ async function saveRules() {
     return;
   }
   const onlySites = [...new Set(text("only").value.toLowerCase().split(/\s+/).filter(Boolean))];
-  if (onlySites.some((site) => !domain.test(site))) throw new Error("Use domain names only, without paths or protocols.");
   const next = { ...old, onlySites, customFilters: text("rules").value, importedCosmetic: newCosmetic,
     customCosmetic: settings.customCosmetic, disabledFilters: text("disabled").value };
   await saveSettings(next);
@@ -280,7 +297,7 @@ $("append").onclick = () => {
       if (!/^https?:$/.test(url.protocol) || url.username || url.password || /[$|*^#]/.test(target)) {
         throw new Error("Use an HTTP(S) URL without credentials, fragments or filter operators.");
       }
-      append("rules", mode === "page" ? `@@|${url.href}|$document` : `|${url.href}`);
+      append("rules", mode === "page" ? `@@|${url.href}|$document,match-case` : `|${url.href}`);
     }
   } catch (error) { status("rule-status", String(error), true); }
 };
