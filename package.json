@@ -8,7 +8,7 @@
     "build": "node scripts/build.mjs",
     "fetch-lists": "node scripts/fetch-lists.mjs",
     "check": "tsc --noEmit && oxlint src scripts test && vitest run",
-    "e2e": "node test/browser.mjs",
+    "e2e": "VARIANT=A-$(uname -m) node test/race.mjs",
     "benchmark": "node test/browser.mjs --benchmark",
     "package": "node -e \"if (require('./dist/report.json').fixtures) throw Error('Build public lists before packaging')\" && cd dist && zip -q -MM - manifest.json report.json LICENSE CREDITS background.js cosmetic.js picker.js youtube.js options.js panel.js devtools.js options.html panel.html devtools.html ui.css icons/*.png rules/*.json > ../.stage-package.zip && mv ../.stage-package.zip ../StanBlocksAds-$npm_package_version.zip"
   },
