@@ -16,6 +16,16 @@ describe("filter conversion", () => {
       hit(other.id), hit(tracker.id), hit(10, "missing")], [{ id: "ads", networkBuilt: 2, nonBlockIds: [2] }]))
       .toEqual({ total: 5, ads: 1, trackers: 1, threats: 2, other: 1 });
   });
+  it("splits only the latest blocks so the split adds up to the live total of the current page", () => {
+    const at = (rulesetId: string, timeStamp: number) => ({ rule: { ruleId: 1, rulesetId }, tabId: 9, timeStamp });
+    const lists = [{ id: "ads", networkBuilt: 5, nonBlockIds: [] }, { id: "trackers", networkBuilt: 5, nonBlockIds: [] }];
+    // The previous page's unload beacons (trackers at 1 and 2) come first; this page blocked one ad and one tracker.
+    const matches = [at("trackers", 4), at("trackers", 1), at("ads", 3), at("trackers", 2), at("missing", 5)];
+    expect(countBlocks(matches, lists, 2)).toEqual({ total: 2, ads: 1, trackers: 1, threats: 0, other: 0 });
+    expect(countBlocks(matches, lists, 0).total).toBe(0);
+    expect(countBlocks(matches, lists, 9).total).toBe(4);
+    expect(countBlocks(matches, lists).total).toBe(4);
+  });
   it("preserves URL protocols and compound attribute selectors and anchors document exceptions", () => {
     const rule = 'DIV[id="block1"][class="one two"]';
     const parsed = convertFilters(`http://ads.test/files/\nnews.test##${rule}\n@@||safe.test/*^$document`);
