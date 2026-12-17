@@ -57,7 +57,7 @@ export async function readLists(settings: Settings): Promise<(ListData & { id: s
   const cache = await caches.open(cacheName);
   return Promise.all(settings.subscriptions.filter(({ id }) => !core(id) || settings.lists[id]).map(async ({ key, id }) => {
     const response = await cache.match(key);
-    if (!response) throw new Error("Missing local list. Update now or remove the subscription.");
+    if (!response) throw new Error("Missing local list. Update now or turn off this list.");
     const data: ListData = await response.json();
     if (core(id)) for (const rule of data.cosmetic) rule.list = id;
     return { ...data, id };
@@ -70,7 +70,7 @@ export async function updateSubscriptions(settings: Settings, operation: "refres
     lists = lists.filter((s) => s.id !== id);
   } else if (operation === "add") {
     const url = subscriptionURL(input ?? sources[id][1]);
-    if (lists.some((s) => s.url === url)) throw new Error("Already subscribed.");
+    if (lists.some((s) => s.url === url)) throw new Error("This list is already on.");
     const item = await download(input ? crypto.randomUUID() : id, url);
     if (id === "acceptable" || id === "privacy") lists = lists.filter((s) => s.id !== "acceptable" && s.id !== "privacy");
     lists = [...lists, item];

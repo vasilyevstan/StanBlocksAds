@@ -69,7 +69,11 @@ async function validateDraft(): Promise<void> {
   }
 }
 
+let panelCount = false;
+let snapshot = 0;
 async function showBlocked(id: number) {
+  if (!panelCount) return;
+  const request = ++snapshot;
   $("blocked").hidden = false;
   $("refresh-count").setAttribute("disabled", "");
   try {
@@ -78,6 +82,7 @@ async function showBlocked(id: number) {
       fetch("report.json").then((response) => response.json()),
       getSettings(),
     ]);
+    if (request !== snapshot) return;
     const count = countBlocks(matches.rulesMatchedInfo, report.lists);
     const threatsOn = settings.subscriptions.some((s) => s.id === "threats");
     const threats = threatsOn || count.threats ? String(count.threats) : "Off";
@@ -88,15 +93,19 @@ async function showBlocked(id: number) {
     $("threats-count").toggleAttribute("data-hit", count.threats > 0);
     $("other-count").textContent = String(count.other);
     $("breakdown").hidden = false;
-    $("count-note").textContent = `Network matches by list, not hidden elements. ${threatsOn
-      ? "Threat matches are not confirmed infections." : "Enable HaGeZi in Filter lists for potential threats."}`;
-    await chrome.action.setTitle({ tabId: id, title: `StanBlocksAds · ${count.total} blocked at last check\nAds: ${count.ads} · Trackers: ${count.trackers} · Potential threats: ${threats} · Other: ${count.other}` });
-  } catch {
+    $("count-note").textContent = `Blocked requests, not hidden items. ${threatsOn
+      ? "A threat match does not mean infection." : "Turn on the threat list in Extra filters for threat counts."}`;
+    await chrome.action.setTitle({ tabId: id, title: `StanBlocksAds · ${count.total} blocked at last check\nAds: ${count.ads} · Trackers: ${count.trackers} · Potential threats: ${threats} · Other: ${count.other}` })
+      .catch((error) => console.warn("Could not update toolbar title:", error));
+  } catch (error) {
+    if (request !== snapshot) return;
     $("breakdown").hidden = true;
     $("total").textContent = "Counts unavailable";
-    $("count-note").textContent = "Open from the Chrome toolbar on a web page or retry later.";
+    $("count-note").textContent = /quota|MAX_GETMATCHEDRULES/i.test(String(error))
+      ? "Chrome limits frequent checks. Try Refresh later."
+      : "Click the StanBlocksAds shield in Chrome’s toolbar on this page to grant access, then refresh.";
   } finally {
-    $("refresh-count").removeAttribute("disabled");
+    if (request === snapshot) $("refresh-count").removeAttribute("disabled");
   }
 }
 $("refresh-count").onclick = () => void showBlocked(tabId);
@@ -111,21 +120,24 @@ async function start(): Promise<void> {
     if (state.error) throw new Error(state.error);
     const manual = state.settings.pausedSites.some((s: string) => domainMatches(hostname, s));
     paused = siteExcluded(state.settings, new URL(tab.url!));
-    if (state.settings.controls.panelCount) void showBlocked(tabId);
+    panelCount = state.settings.controls.panelCount;
+    void showBlocked(tabId);
     $("pause-site").toggleAttribute("disabled", paused && !manual);
     $("pause-site").textContent = paused ? "Resume this site" : "Pause this site";
     $("pause-site").setAttribute("aria-pressed", String(paused));
-    $("health").textContent = `Base: ${state.settings.preset}. Lists active: ${state.enabled.join(", ") || "none"}.${state.listError ? " Check filter updates in Settings." : ""}`;
+    $("health").textContent = `Level: ${state.settings.preset}. Active lists: ${state.enabled.length}.${state.listError ? " Check Extra filters in Settings." : ""}`;
     $("pick").toggleAttribute("disabled", paused);
     $("test-network").toggleAttribute("disabled", paused || !chrome.declarativeNetRequest.RuleConditionKeys?.TOP_DOMAINS);
-    if (paused) return showStatus(manual ? "Resume this site before previewing filters." : "This page is excluded. Edit your rules in Settings.");
     editor?.disconnect();
     editor = chrome.runtime.connect({ name: `editor:${tabId}` });
     editor.onMessage.addListener((message) => {
       if (message.type === "PICK_CONTEXT") void pick(message);
+      if (message.type === "REFRESH_COUNTS") void showBlocked(tabId);
     });
+    if (paused) return showStatus(manual ? "Resume this site before previewing filters." : "This page is excluded. Edit My rules in Settings.");
     const preview = state.preview;
     if (preview?.status === "complete" && preview.tabId === tabId && preview.site === hostname) {
+      $<HTMLDetailsElement>("network").open = true;
       networkCandidate = preview;
       hostnameInput.value = preview.hostname;
       pathInput.value = preview.path;
@@ -152,6 +164,7 @@ async function pick(context?: { type: string; frame: boolean }) {
 }
 $("pick").addEventListener("click", () => void pick());
 $("stop-pick").addEventListener("click", async () => {
+  $("selection").hidden = true;
   selectorInput.value = "";
   await validateDraft();
   await sendToPage({ type: "STOP_PICKER" }).catch(() => undefined);
@@ -162,6 +175,7 @@ chrome.runtime.onMessage.addListener((message, sender) => {
   if ((sender.tab?.id !== undefined && sender.tab.id !== tabId) ||
       (message.tabId !== undefined && message.tabId !== tabId)) return;
   if (message.type === "PICKED_ELEMENT") {
+    $("selection").hidden = false;
     if (message.resource) {
       hostnameInput.value = message.resource.hostname;
       pathInput.value = message.resource.path;
@@ -229,6 +243,7 @@ $("save-cosmetic").addEventListener("click", async () => {
     previous = { kind: "cosmetic", selector };
     $("undo").removeAttribute("disabled");
     await sendToPage({ type: "COMMIT_COSMETIC", selector });
+    $("selection").hidden = true;
     selectorInput.value = "";
     await validateDraft();
     showStatus("Rule saved for this site. Undo is available in this panel.");
@@ -258,6 +273,7 @@ $("test-network").addEventListener("click", async () => {
   if (!confirm("This reloads the page and may discard unsaved form data. Continue?")) return;
   const resourceType = typeInput.value;
   await sendToPage({ type: "STOP_PICKER" }).catch(() => undefined);
+  $("selection").hidden = true;
   selectorInput.value = "";
   await validateDraft();
   const response = await chrome.runtime.sendMessage({
@@ -326,6 +342,8 @@ if (!new URLSearchParams(location.search).has("tabId")) {
   });
 }
 chrome.tabs.onUpdated.addListener((id, change) => {
-  if (id === tabId && change.url) location.reload();
+  if (id !== tabId) return;
+  if (change.url) location.reload();
+  else if (change.status === "complete") void showBlocked(id);
 });
 void start();

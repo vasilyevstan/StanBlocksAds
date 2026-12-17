@@ -167,7 +167,7 @@ export async function benchmark(page, options, port, report, args) {
       summarize("regression", results);
       const unseen = {};
       for (const fixture of heldOut) unseen[fixture[0]] = await verify(page, fixture, port, false);
-      summarize("held-out", unseen);
+      summarize("previously held-out", unseen);
     }
 
     function summarize(label, results) {

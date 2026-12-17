@@ -18,18 +18,20 @@
   <div class="actions"><button id="pause-site">Pause this site</button></div>
 </header>
 <main>
-  <section><div class="row"><h2>Hide an element</h2><span class="badge">Preview first</span></div>
-    <p>Pick something on this page, then choose its selector. The outline disappears when you leave picker mode.</p>
+  <section><h2>Hide an ad</h2>
+    <p>Choose an item on the page. Preview the result before saving it for this site.</p>
     <div class="actions"><button class="primary" id="pick">Pick on page</button><button id="stop-pick">Cancel selection</button></div>
   </section>
-  <section><label for="selector"><strong>Target selector</strong></label>
-    <input id="selector" autocomplete="off" placeholder="Choose an element on the page">
+  <section id="selection" hidden>
     <div class="row"><span id="matches" class="match-count">No selection yet</span><button class="quiet" id="wider">Select container</button></div>
     <div class="actions"><button id="similar">Similar items</button><button id="narrower">Narrow selection</button></div>
-    <div class="actions"><button id="before-after" aria-pressed="false">Preview hidden</button><button class="primary" id="save-cosmetic" disabled>Save for this site</button><button id="undo" disabled>Undo</button></div>
-    <p class="status" id="status" role="status" aria-live="polite"></p>
+    <details><summary>Edit selector</summary><label for="selector">CSS selector</label>
+      <input id="selector" autocomplete="off" placeholder="Choose an element on the page"></details>
+    <div class="actions"><button id="before-after" aria-pressed="false">Preview hidden</button><button class="primary" id="save-cosmetic" disabled>Save for this site</button></div>
   </section>
-  <section><h2>Test a network filter</h2><p>Hiding an element does not stop downloads. Test one resource type in this tab for one reload. Saving affects all tabs on this site and its subdomains.</p>
+  <p class="status" id="status" role="status" aria-live="polite"></p>
+  <button id="undo" disabled>Undo</button>
+  <details id="network"><summary>Test a network filter</summary><p>Hiding an element does not stop downloads. Test one resource type in this tab for one reload. Saving affects all tabs on this site and its subdomains.</p>
     <label for="hostname">Request host</label><input id="hostname" inputmode="url" autocomplete="off" placeholder="ads.example">
     <label for="path">Path prefix (optional)</label><input id="path" autocomplete="off" placeholder="/banners/">
     <label for="resource-type">Resource type</label><select id="resource-type">
@@ -39,8 +41,8 @@
     </select>
     <div class="actions"><button id="test-network">Test and reload this tab</button><button id="save-network" disabled>Save for this site</button><button id="cancel-network">Cancel test</button></div>
     <p class="warning">Network test reloads the page. Unsaved form data may be lost. It never blocks page navigation.</p>
-  </section>
-  <section><h2>Filtering status</h2><p id="health" class="status" role="status"></p></section>
+  </details>
+  <details><summary>Filtering status</summary><p id="health" class="status" role="status"></p></details>
 </main>
 <script type="module" src="panel.js"></script>
 </body></html>

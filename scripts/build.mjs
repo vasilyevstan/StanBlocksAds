@@ -26,9 +26,7 @@ await rm(stage, { recursive: true, force: true });
 await mkdir(join(stage, "rules"), { recursive: true });
 const ruleResources = [];
 const reports = [];
-let cosmeticRules = ["adsbygoogle", "advertisement", "ad-container", "ad-banner"].map((name) => ({
-  list: "ads", selector: `aside.${name}`, include: [], exclude: [], exception: false,
-}));
+let cosmeticRules = [];
 let regexCount = 0;
 
 for (const [id, file, title, source] of definitions) {
