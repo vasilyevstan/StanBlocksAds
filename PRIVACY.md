@@ -1,6 +1,6 @@
 # StanBlocksAds privacy policy
 
-Effective December 18, 2026 · Version 1.4.0
+Effective December 18, 2026 · Version 1.4.1
 
 StanBlocksAds filters ads, trackers and other unwanted page elements. It
 does not require an account, run analytics, sell data, or send your browsing

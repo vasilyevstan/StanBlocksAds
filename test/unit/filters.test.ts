@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { convertFilters, cosmeticsForHost, networkPath, packNetworkRules } from "../../src/shared/filters.js";
+import { convertFilters, cosmeticsForHost, indexCosmetics, networkPath, packNetworkRules } from "../../src/shared/filters.js";
 import { compileList } from "../../src/background/subscriptions.js";
 import { subscriptionURL } from "../../src/shared/sources.js";
 import { countBlocks, numberRules, recordBlock, sortBlocks, type BlockLog } from "../../src/shared/stats.js";
@@ -162,6 +162,24 @@ describe("filter conversion", () => {
     expect(cosmeticsForHost(rules, "news.example")).toEqual([".ad-slot"]);
     expect(cosmeticsForHost(rules, "other.example")).toEqual([]);
     expect(cosmeticsForHost(rules, "blog.news.example")).toEqual([".ad-slot"]);
+  });
+
+  it("files a many-site cosmetic rule under each site with only that site, with the same page results", () => {
+    const rules = convertFilters([
+      "a.test,b.test,c.test##.promo",
+      "b.test#@#.promo",
+      "##.banner",
+    ].join("\n")).cosmetic;
+    const index = indexCosmetics(rules);
+    expect(Object.values(index).flat().filter((rule) => rule.include.length > 1)).toEqual([]);
+    expect(index["@c.test"]).toEqual([expect.objectContaining({ selector: ".promo", include: ["c.test"] })]);
+    for (const host of ["www.a.test", "b.test", "c.test", "d.test"]) {
+      const labels = host.split(".");
+      const keys = ["*", ...labels.map((_, i) => `@${labels.slice(i).join(".")}`), ".promo", ".banner"];
+      expect(cosmeticsForHost(keys.flatMap((key) => index[key] ?? []), host).sort(), host)
+        .toEqual(cosmeticsForHost(rules, host).sort());
+    }
+    expect(cosmeticsForHost(rules, "b.test")).toEqual([".banner"]);
   });
 
   it("keeps native :has() only on named sites, where Chrome evaluates it for those pages alone", () => {

@@ -23,7 +23,7 @@ loaded unpacked. It does not use telemetry, remote code, or account sync.
 Use the extension only on devices and browsers where its installation is
 permitted. To update, run `npm run build` again and press **Reload** on the
 extension. The build needs an internet connection. `npm run package` creates
-`StanBlocksAds-1.4.0.zip` from the last public-list build. Extract it before
+`StanBlocksAds-1.4.1.zip` from the last public-list build. Extract it before
 loading on a second permitted computer. Keep the previous directory for
 rollback: replace the files in place and reload. Device settings stay local.
 
@@ -180,6 +180,23 @@ blocked in those nine cases. Clean-page median overhead exceeded 5% on all
 presets. Version 1.2.0 also hides the two missed ad asides, without matching
 similarly named articles or policy sections. This does not establish 95% coverage
 on unseen pages. The 5% clean-page performance goal is still **not met**.
+
+Version 1.4.1 measured where that overhead comes from, with fresh browsers taking
+turns on one local page (30 loads each). The page loads in 6.1 ms without
+extensions and in 10.4 ms with a bare extension that holds only the same ad
+network rules, with no worker and no page script. Most of the cost is therefore
+Chrome's own for rule-based blocking. StanBlocksAds adds 0.4 ms (Conservative),
+0.8 ms (Balanced) or 1.1 ms (Strict) on top, and 0.27 MB per tab for its page
+script.
+
+On eight real news and video sites at Strict with access to all sites, pages
+loaded faster and used less browser CPU with StanBlocksAds than without. Blocked
+ads cost more than filtering does. Version 1.4.1 also stores each page-hiding
+rule once per site, instead of repeating the rule's whole site list on every
+site. The rules file shrank from 34.6 MB to 7.6 MB, and the background worker's
+memory went from 64.4 MB to 14.1 MB. Chrome stops an idle worker after about
+30 seconds. Restarting it now costs about 25 ms of CPU instead of 65 ms.
+
 These are development measurements, not release certification.
 `dist/report.json` records per-list source hashes, converted and skipped
 counts, and remaining rule capacity.

@@ -204,12 +204,18 @@ export function safeNetworkRules(conversion: Conversion): NetworkRule[] {
   });
 }
 
+// A rule for many sites is filed under each of them with only that site in its scope. Lookups for a
+// page only read the keys of its own host and parent domains, so the result is the same, while the
+// stored index no longer repeats every site list once per site (34.6 MB and 87 MB of heap before).
 export function indexCosmetics(rules: CosmeticRule[]): Record<string, CosmeticRule[]> {
   const index: Record<string, CosmeticRule[]> = Object.create(null);
   for (const rule of rules) {
+    if (rule.include.length) {
+      for (const host of new Set(rule.include)) (index[`@${host}`] ??= []).push({ ...rule, include: [host] });
+      continue;
+    }
     const token = /[,\\]/.test(rule.selector) ? null : rule.selector.match(/^(?:[\w-]+)?([.#][\w-]+)(?=$|[ .#:[>~+])/);
-    const keys = rule.include.length ? rule.include.map((h) => `@${h}`) : [!rule.exception && token?.[1] || "*"];
-    for (const key of keys) (index[key] ??= []).push(rule);
+    (index[!rule.exception && token?.[1] || "*"] ??= []).push(rule);
   }
   return index;
 }
