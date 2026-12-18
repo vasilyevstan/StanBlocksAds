@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS, getSettings, pausedEntry, protection, siteExcluded } from "../../src/shared/settings.js";
 import { blockedHosts, recordBlock, type BlockLog } from "../../src/shared/stats.js";
+import { blockedWhat, compactTrackerDb, describeHost } from "../../src/shared/entities.js";
+import { addLine, blockingRule, hideSources, hostFromInput, insertLine, readRules, removeLine } from "../../src/shared/my-rules.js";
 import { convertFilters } from "../../src/shared/filters.js";
 import { toolbarTitle } from "../../src/shared/toolbar.js";
 import { youtubeEnabled } from "../../src/shared/youtube.js";
@@ -34,19 +36,42 @@ describe("shield tooltip", () => {
 });
 
 describe("live block log", () => {
-  it("counts every block but keeps only host, type and frame, grouped by host", () => {
+  it("counts every block and keeps host, type, frame and file paths, never query strings", () => {
     const log: BlockLog = { total: 0, sources: {} };
-    recordBlock(log, "https://ads.example/banner.png?user=secret", "image", 0);
+    recordBlock(log, "https://ads.example/banner.png?user=secret#frag", "image", 0);
     recordBlock(log, "https://ads.example/b.png", "image", 0);
     recordBlock(log, "https://ads.example/frame", "sub_frame", 7);
     recordBlock(log, "https://track.example/p", "ping", 0);
     recordBlock(log, "not a url", "image", 0);
     expect(log.total).toBe(4);
-    expect(JSON.stringify(log)).not.toMatch(/secret|banner|png/);
+    expect(JSON.stringify(log)).not.toMatch(/secret|user=|frag/);
     expect(blockedHosts(log)).toEqual([
-      { host: "ads.example", count: 3, types: ["image", "sub_frame"], frameIds: [0, 7] },
-      { host: "track.example", count: 1, types: ["ping"], frameIds: [0] },
+      { host: "ads.example", count: 3, types: ["image", "sub_frame"], frameIds: [0, 7], paths: ["/banner.png", "/b.png", "/frame"] },
+      { host: "track.example", count: 1, types: ["ping"], frameIds: [0], paths: ["/p"] },
     ]);
+  });
+
+  it("keeps a few distinct, shortened paths per server across its sources, even after block times stop", () => {
+    const log: BlockLog = { total: 0, sources: {} };
+    const long = `/${"x".repeat(200)}`;
+    for (const path of ["/", "/a.js", "/a.js", long, "/c.js", "/d.js"]) recordBlock(log, `https://cdn.example${path}`, "script", 0, 1, 300, 0, 3);
+    const source = log.sources["cdn.example script 0"];
+    expect(source.times).toBeUndefined();
+    expect(source.paths).toEqual(["/a.js", `${long.slice(0, 119)}…`, "/c.js"]);
+    expect(source.morePaths).toBe(true);
+    recordBlock(log, "https://cdn.example/e.gif", "image", 7, undefined, 300, 3000, 3);
+    expect(log.sources["cdn.example image 7"].paths).toBeUndefined();
+    expect(log.sources["cdn.example image 7"].morePaths).toBe(true);
+    for (let i = 0; i < 9; i++) recordBlock(log, `https://cdn.example/${i}.gif`, "image", 0, undefined, 300, 3000, 9);
+    expect(Object.values(log.sources).flatMap((s) => s.paths ?? [])).toHaveLength(9);
+    const [server] = blockedHosts(log);
+    expect(server.paths).toEqual(["/a.js", `${long.slice(0, 119)}…`, "/c.js", ...[0, 1, 2, 3, 4, 5].map((i) => `/${i}.gif`)]);
+    expect(server.morePaths).toBe(true);
+    const few: BlockLog = { total: 0, sources: {} };
+    recordBlock(few, "https://cdn.example/a.js", "script", 0);
+    recordBlock(few, "https://cdn.example/a.js?again", "script", 0);
+    expect(blockedHosts(few)[0]).toMatchObject({ paths: ["/a.js"] });
+    expect(blockedHosts(few)[0].morePaths).toBeUndefined();
   });
 
   it("stops adding sources at the cap but keeps the total exact", () => {
@@ -64,6 +89,125 @@ describe("live block log", () => {
     expect(title).toContain("3 requests blocked on this page\nMost from ads.example (2), t.example (1)");
     expect(toolbarTitle(page, DEFAULT_SETTINGS, { total: 0, top: [] })).toContain("Nothing blocked on this page yet.");
     expect(title).not.toMatch(/private|last check/);
+  });
+});
+
+describe("blocked server descriptions", () => {
+  const raw = {
+    categories: { advertising: { name: "Advertising" }, site_analytics: { name: "Site Analytics" } },
+    organizations: {
+      big: { name: "Big Ads", description: "Big Ads runs a large ad exchange. It also sells data.", country: "US",
+        privacy_policy_url: "javascript:alert(1)", website_url: "https://big.example/" },
+      unused: { name: "Unused Co", description: "Never referenced." },
+    },
+    patterns: {
+      exchange: { name: "Big Exchange", category: "advertising", organization: "big" },
+      stats: { name: "Big Stats", category: "site_analytics", organization: "big" },
+      orphan: { name: "Orphan Pixel", category: "advertising", organization: null },
+    },
+    domains: { "big.example": "exchange", "stats.big.example": "stats", "orphan.example": "orphan", "gone.example": "missing" },
+  };
+  const db = compactTrackerDb(raw);
+
+  it("keeps only referenced companies, safe web links and the first sentence", () => {
+    expect(Object.keys(db.o)).toEqual(["big"]);
+    expect(db.o.big).toEqual(["Big Ads", "Big Ads runs a large ad exchange.", "US", "https://big.example/", 0]);
+    expect(describeHost(db, "big.example")).toMatchObject({ link: "https://big.example/", privacy: false });
+    expect(db.d["gone.example"]).toBeUndefined();
+  });
+
+  it("finds the closest listed domain, never a look-alike or a bare top-level domain", () => {
+    expect(describeHost(db, "cdn.big.example")).toMatchObject({ tracker: "Big Exchange", company: "Big Ads", categoryName: "Advertising" });
+    expect(describeHost(db, "a.stats.big.example")).toMatchObject({ tracker: "Big Stats", category: "site_analytics" });
+    expect(describeHost(db, "orphan.example")).toEqual({ tracker: "Orphan Pixel", category: "advertising", categoryName: "Advertising" });
+    expect(describeHost(db, "notbig.example")).toBeUndefined();
+    expect(describeHost({ ...db, d: { example: "exchange" } }, "x.example")).toBeUndefined();
+  });
+
+  it("says what was blocked in plain words", () => {
+    expect(blockedWhat("trackers", ["image", "xmlhttprequest", "image"])).toBe("Tracking pixel and data sent about your visit");
+    expect(blockedWhat("ads", ["script", "image", "sub_frame"])).toBe("Ad script, ad image and ad frame");
+    expect(blockedWhat("unsorted", ["csp_report"])).toBe("Other file");
+  });
+});
+
+describe("my rules in plain words", () => {
+  const text = [
+    "@@||www.apollo.ee^$document",
+    "@@|https://news.test/a|$document,match-case",
+    "@@||googletagmanager.com^$domain=www.rimi.ee",
+    "@@||cdn.test^$top=news.test",
+    "@@||cdn.test^",
+    "||popads.net^",
+    "|https://track.adform.net/|",
+    "||cdn.test/ads/b.png$top=news.test,image",
+    "news.test##.ad-box",
+    "news.test#@#.sponsor",
+    "! a note",
+    "",
+    "||x.test^$third-party",
+    "@@||y.test^$domain=a.test|b.test",
+  ].join("\n");
+
+  it("lists each rule the way a person would describe it, and leaves the rest as other rules", () => {
+    expect(readRules(text).map(({ line: _line, ...item }) => item)).toEqual([
+      { kind: "off", site: "www.apollo.ee" },
+      { kind: "off-page", url: "https://news.test/a" },
+      { kind: "allow", host: "googletagmanager.com", site: "www.rimi.ee" },
+      { kind: "allow", host: "cdn.test", site: "news.test" },
+      { kind: "allow", host: "cdn.test", site: undefined },
+      { kind: "block", host: "popads.net", path: undefined },
+      { kind: "block", host: "track.adform.net", path: undefined },
+      { kind: "block", host: "cdn.test", path: "/ads/b.png", site: "news.test", type: "image" },
+      { kind: "hide", site: "news.test", selector: ".ad-box" },
+      { kind: "show", site: "news.test", selector: ".sponsor" },
+      { kind: "other" },
+      { kind: "other" },
+    ]);
+  });
+
+  it("removes one exact line and keeps notes, blanks and duplicates of other lines", () => {
+    const removed = removeLine(`${text}\n||popads.net^`, "||popads.net^");
+    expect(removed.split("\n").filter((line) => line === "||popads.net^")).toHaveLength(1);
+    expect(removed).toContain("! a note\n\n||x.test^");
+    expect(removeLine(text, "||absent.test^")).toBe(text);
+    expect(addLine("a", "b")).toBe("a\nb");
+    expect(addLine("a\nb\n", "b")).toBe("a\nb\n");
+  });
+
+  it("puts an undone line back in its place", () => {
+    const before = "a\nb\nc";
+    expect(insertLine(removeLine(before, "b"), "b", 1)).toBe(before);
+    expect(insertLine("a", "b", 9)).toBe("a\nb");
+    expect(insertLine("a\nb", "b", 0)).toBe("a\nb");
+    expect(insertLine("", "b", 0)).toBe("b");
+  });
+
+  it("finds the rule lines behind your own hide however they are written, and keeps lines for other sites", () => {
+    const text = "||ads.test^\nExample.com##.x\nexample.com##.y\na.com,example.com##.x\nexample.com#@#.x\n##.x";
+    expect(hideSources(text, "www.example.com", ".x")).toEqual({ lines: ["Example.com##.x"], shared: true });
+    expect(hideSources("Example.com##.x", "www.example.com", ".x")).toEqual({ lines: ["Example.com##.x"], shared: false });
+    expect(hideSources(text, "other.test", ".x")).toEqual({ lines: [], shared: false });
+  });
+
+  it("accepts an address the way people type it and explains a mistake without code words", () => {
+    expect(hostFromInput("popads.net")).toBe("popads.net");
+    expect(hostFromInput(" https://www.PopAds.net/x?y ")).toBe("www.popads.net");
+    expect(hostFromInput("popads.net/path:8080")).toBe("popads.net");
+    for (const bad of ["", "popads", "ftp://files.test", "https://", "not a site!"]) {
+      expect(() => hostFromInput(bad)).toThrow(/address/);
+    }
+    expect(() => hostFromInput("https://")).not.toThrow(/construct|Invalid URL/);
+  });
+
+  it("finds the list rule that already blocks every request to a server, never a narrower one", () => {
+    const block = (condition: object) => ({ action: { type: "block" as const }, condition });
+    expect(blockingRule([block({ requestDomains: ["a.test", "popads.net"] })], "cdn.popads.net")).toBeDefined();
+    expect(blockingRule([block({ urlFilter: "||popads.net^" })], "popads.net")).toBeDefined();
+    expect(blockingRule([block({ requestDomains: ["popads.net"], resourceTypes: ["script"] })], "popads.net")).toBeUndefined();
+    expect(blockingRule([block({ requestDomains: ["popads.net"], initiatorDomains: ["news.test"] })], "popads.net")).toBeUndefined();
+    expect(blockingRule([{ action: { type: "allow" as const }, condition: { requestDomains: ["popads.net"] } }], "popads.net")).toBeUndefined();
+    expect(blockingRule([block({ requestDomains: ["popads.net"] })], "notpopads.net")).toBeUndefined();
   });
 });
 
@@ -111,7 +255,7 @@ describe("local settings", () => {
     expect(low.customFilters).toBe(local.customFilters);
   });
   it("limits YouTube cleanup to allowed hosts and respects exact and parent pauses", () => {
-    const on = { ...DEFAULT_SETTINGS, features: { cosmetic: false, youtube: true } };
+    const on = { ...DEFAULT_SETTINGS, features: { ...DEFAULT_SETTINGS.features, cosmetic: false, youtube: true } };
     expect(youtubeEnabled(DEFAULT_SETTINGS, "www.youtube.com")).toBe(false);
     expect(youtubeEnabled(on, "www.youtube.com")).toBe(true);
     expect(youtubeEnabled(on, "notyoutube.com")).toBe(false);
@@ -136,9 +280,22 @@ describe("local settings", () => {
     });
     const settings = await getSettings();
     expect(settings.lists).toEqual({ ads: false, trackers: true, cookies: false });
-    expect(settings.features).toEqual({ cosmetic: true, youtube: true });
+    expect(settings.features).toEqual({ cosmetic: true, youtube: true, pings: true, params: false });
     expect(settings.pausedSites).toEqual(["news.example"]);
     expect(settings.customFilters).toBe(DEFAULT_SETTINGS.customFilters);
+  });
+
+  it("starts new switches as the saved level sets them and opens every install in Simple until Advanced is chosen", async () => {
+    const read = async (saved: object) => {
+      vi.stubGlobal("chrome", { storage: { local: { get: vi.fn().mockResolvedValue({ settings: saved }) } } });
+      return getSettings();
+    };
+    const old = { setupComplete: true, preset: "conservative", features: { cosmetic: false, youtube: false } };
+    expect(await read(old)).toMatchObject({ mode: "simple", features: { pings: false, params: false } });
+    expect((await read({ ...old, preset: "strict" })).features).toMatchObject({ pings: true, params: true });
+    expect((await read({ ...old, features: { ...old.features, pings: true } })).features.pings).toBe(true);
+    expect((await read({ ...old, mode: "advanced" })).mode).toBe("advanced");
+    expect((await read({ ...old, mode: "expert" })).mode).toBe("simple");
   });
 });
 

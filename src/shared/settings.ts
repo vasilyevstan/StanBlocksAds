@@ -4,13 +4,18 @@ export function protection(preset: Preset) {
   return {
     preset,
     lists: { ads: true, trackers: preset !== "conservative", cookies: preset === "strict" },
-    features: { cosmetic: preset !== "conservative", youtube: preset === "strict" },
+    features: {
+      cosmetic: preset !== "conservative", youtube: preset === "strict",
+      pings: preset !== "conservative", params: preset === "strict",
+    },
   };
 }
 
 export interface CustomCosmetic {
   hostname: string;
   selector: string;
+  /** A few words of the hidden section, as the user saw it, for My rules. */
+  label?: string;
 }
 
 export interface Subscription {
@@ -26,9 +31,12 @@ export interface Subscription {
 export interface Settings {
   revision: number;
   setupComplete: boolean;
+  /** Simple shows the everyday settings; Advanced adds rule text, imports, lists and developer tools. */
+  mode: "simple" | "advanced";
   preset: Preset;
   lists: { ads: boolean; trackers: boolean; cookies: boolean };
-  features: { cosmetic: boolean; youtube: boolean };
+  /** pings: block third-party background pings; params: remove tracking codes from opened links. */
+  features: { cosmetic: boolean; youtube: boolean; pings: boolean; params: boolean };
   pausedSites: string[];
   customCosmetic: CustomCosmetic[];
   importedCosmetic: CustomCosmetic[];
@@ -45,6 +53,7 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   revision: 0,
   setupComplete: false,
+  mode: "simple",
   ...protection("balanced"),
   pausedSites: [],
   customCosmetic: [],
@@ -72,11 +81,13 @@ export async function getSettings(): Promise<Settings> {
     ...structuredClone(DEFAULT_SETTINGS),
     ...saved,
     lists: { ...DEFAULT_SETTINGS.lists, ...saved?.lists },
-    features: { ...DEFAULT_SETTINGS.features, ...saved?.features },
+    // A switch added in a later version starts as the saved level would set it.
+    features: { ...protection(saved?.preset ?? DEFAULT_SETTINGS.preset).features, ...saved?.features },
     controls: { ...DEFAULT_SETTINGS.controls, ...saved?.controls },
     pausedSites: saved?.pausedSites ?? [],
     customCosmetic: saved?.customCosmetic ?? [],
     customFilters: saved?.customFilters ?? "",
+    mode: saved?.mode === "advanced" ? "advanced" : "simple",
   };
 }
 

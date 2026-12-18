@@ -12,12 +12,12 @@
 </header>
 <main>
   <section id="blocked" hidden>
-    <strong id="total" role="status">Counting…</strong>
+    <strong id="total">Counting…</strong>
     <ul id="breakdown" aria-label="Blocked on this page by type" hidden></ul>
     <p id="count-note" class="hint"></p>
     <div id="see-blocked-box" hidden>
       <button class="quiet" id="see-blocked" aria-describedby="see-blocked-note">Show what was blocked</button>
-      <p id="see-blocked-note" class="hint">Lists each blocked server with an Allow button. Chrome asks you to let StanBlocksAds access websites, then the page reloads.</p>
+      <p id="see-blocked-note" class="hint">Shows who runs each blocked server and what was blocked, with an Allow button. Chrome asks you to let StanBlocksAds access websites, then the page reloads.</p>
     </div>
     <div id="sources-box" hidden>
       <h2 id="sources-title">Blocked sources</h2>
@@ -25,6 +25,9 @@
       <ul id="sources" class="sources" aria-labelledby="sources-title"></ul>
       <button class="quiet" id="more-sources" hidden>Show all</button>
     </div>
+  </section>
+  <section id="allowed-box" hidden aria-labelledby="allowed-title"><h2 id="allowed-title">Allowed on this site</h2>
+    <ul id="allowed-here" class="sources" aria-labelledby="allowed-title"></ul>
   </section>
   <section id="hide"><h2>Still see an ad?</h2>
     <p>Pick it on the page and preview the result before you keep it hidden.</p>
@@ -36,6 +39,13 @@
     <details><summary>Edit selector</summary><label for="selector">CSS selector</label>
       <input id="selector" autocomplete="off" spellcheck="false" placeholder="Choose an element on the page"></details>
     <div class="actions"><button id="before-after" aria-pressed="false">Preview hidden</button><button class="primary" id="save-cosmetic" disabled>Keep hidden on this site</button></div>
+  </section>
+  <section id="hidden-box" hidden>
+    <details id="hidden-here"><summary>Hidden on this page <span id="hidden-count"></span></summary>
+      <p id="hidden-note" class="hint">Sections your filter lists or you hid on this page. Peek outlines one on the page until you press Peek again. Show again keeps it visible on this site.</p>
+      <ul id="hidden-list" class="sections" aria-label="Hidden on this page"></ul>
+      <button class="quiet" id="more-hidden" hidden>Show all</button>
+    </details>
   </section>
   <p class="status" id="status" role="status" aria-live="polite"></p>
   <button id="undo" disabled>Undo</button>
@@ -64,6 +74,7 @@
     <p id="network-note" class="hint">Only this tab, for one reload. Anything typed on the page may be lost.</p>
   </details>
   <details><summary>Filtering status</summary><p id="health" class="status" role="status"></p></details>
+  <footer class="panel-footer"><p>© 2026 Stan Vasilyev · <a href="https://github.com/vasilyevstan" target="_blank" rel="noreferrer">github.com/vasilyevstan<span class="visually-hidden"> (opens in a new tab)</span></a></p></footer>
 </main>
 <script type="module" src="panel.js"></script>
 </body></html>

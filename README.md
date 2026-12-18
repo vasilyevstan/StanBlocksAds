@@ -23,24 +23,38 @@ loaded unpacked. It does not use telemetry, remote code, or account sync.
 Use the extension only on devices and browsers where its installation is
 permitted. To update, run `npm run build` again and press **Reload** on the
 extension. The build needs an internet connection. `npm run package` creates
-`StanBlocksAds-1.4.1.zip` from the last public-list build. Extract it before
+`StanBlocksAds-1.5.0.zip` from the last public-list build. Extract it before
 loading on a second permitted computer. Keep the previous directory for
 rollback: replace the files in place and reload. Device settings stay local.
 
 ## Features
 
-- Conservative starts with ads only. Balanced adds trackers and page cleanup;
-  Strict adds cookie filtering and YouTube cleanup. Adjust individual switches
-  in Settings. Switching levels resets only the five core switches. Extra
-  lists, optional distraction and AI cleanup, exceptions and local filters
-  are separate. Automatic hiding requires **Page cleanup** under **Fine-tune
-  protection** and page access.
+- Settings opens in **Simple**: the protection level, **Also hide** (Google AI
+  overviews; sign-up and notification pop-ups), toolbar options and My rules in
+  plain words. **Advanced** (top right, remembered) adds **Fine-tune
+  protection**, developer tools, the rule editor, list sources and more kinds
+  of rule. When an Advanced-only setting is on, Simple says so and offers
+  **Change in Advanced**.
+- Conservative starts with ads only. Balanced adds trackers, hiding empty ad
+  spaces and blocking background reports to other companies; Strict adds
+  cookie banners, YouTube ads and removing tracking codes from opened links.
+  The **Fine-tune protection** switches are: Block ads; Block trackers; Hide
+  empty ad spaces; Hide cookie banners; Hide and skip YouTube ads; Block
+  background reports to other companies (third-party `ping` requests, such as
+  `navigator.sendBeacon` and link pings); Remove tracking codes from opened
+  links (24 common parameters such as `utm_source`, `fbclid` and `gclid`,
+  removed from the address of a page you open; other parameters stay).
+  Switching levels resets only these switches. Extra lists, the **Also hide**
+  options, exceptions and local filters are separate. Hiding and removing
+  tracking codes need page access.
+  **Sign-up and notification pop-ups** uses the bundled Fanboy's Notifications
+  list (network and hiding rules), loaded only while the option is on.
   Turn blocking off or on for the current site with the switch at the top of
   the panel, or right-click the page or the shield and choose **Pause on this
   site** / **Resume on this site**. A pause covers the site and its subdomains;
   when a parent domain's pause applies, the panel names it before resuming.
-  **My rules → Paused sites** lists every paused site with a **Turn blocking
-  back on** button.
+  **My rules → Sites where blocking is off** lists every paused site with a
+  **Turn blocking back on** button.
 - Block supported EasyList and EasyPrivacy network rules with Chrome's native
   `declarativeNetRequest`.
 - Hide supported EasyList and cookie-list cosmetic selectors where access was
@@ -65,16 +79,27 @@ rollback: replace the files in place and reload. Device settings stay local.
   subdomains (`$top=news.example,image`), or **Discard** drops it. A finished
   try is not proof of a match. This needs Chrome 145 or later. Undoing a cosmetic
   change is immediate; restoring blocked page resources may require a reload.
-- Under **My rules → Edit or import rules**, paste or append a plain-text file, check it, then save.
-  Guided rules can block a URL prefix, hide a section or allow a page or site.
-  Use explicit sites
+- **My rules** lists your changes in plain words: sites where blocking is off,
+  allowed servers, servers blocked by you (both with the company that runs
+  them), hidden sections (named by the text you picked, or by words from
+  the selector) and sections shown again. A row's button applies at once; the
+  row then reads what changed, with **Undo**. **Add a rule** blocks a server
+  everywhere, allows a server on one site or turns blocking off for a site.
+  Type a domain or paste a full link; the form says what the rule will do and
+  refuses duplicates, including servers your lists already block. Advanced
+  adds hiding a section, allowing one exact page and blocking addresses that
+  start with a prefix.
+- In Advanced, the **Rule editor** takes Adblock Plus syntax: paste rules or add
+  a file, **Check rules**, then **Save rules** (Undo restores the previous
+  rules). **Edit as text** on a row selects its line. Use explicit sites
   for cosmetic imports (`news.example##.paid-card`); a site also covers its
   subdomains, such as `www.news.example`. Native `:has()` is accepted for named
   sites. An open Settings page shows rules saved from the panel at once; if you
-  have unsaved edits there, it warns instead of replacing them. Remove a line or prefix
-  it with `!` to disable it, or move lines into the disabled editor.
+  have unsaved edits there, the other change is merged into them and named.
+  Remove a line or prefix it with `!` to disable it, or move lines into the
+  disabled rules.
   To filter only selected sites, enter domains under **Block only on selected
-  domains**. This includes subdomains. An empty list restores global filtering.
+  sites**. This includes subdomains. An empty list restores global filtering.
   Unsupported filters are reported by line.
   Custom rules, permissions and exceptions
   stay on the device and are never included in the repository or release zip.
@@ -83,9 +108,15 @@ rollback: replace the files in place and reload. Device settings stay local.
   access, the panel and the shield's tooltip count blocked requests live for
   the current page, also after navigating. The count is split by list (ads,
   trackers, potential threats, other) once Chrome shares its matched rules,
-  after a click on the shield. Open a type to see the servers it blocked,
-  each with its count, what was blocked (scripts, images, ...) and **Allow**
-  (adds `@@||server^$top=site` to My rules, reloads, Undo available). Each
+  after a click on the shield. Open a type to see the servers it blocked
+  (eight at first, then **Show all**). Each row names the service or company,
+  from Ghostery's Tracker Database, and what was blocked, such as "Ad image ·
+  securepubads.g.doubleclick.net", with a count and **Allow** (adds
+  `@@||server^$top=site` to My rules, reloads, Undo available). Open a row for
+  who runs the server and where the company is based, what kind of service it
+  is, the blocked file paths (up to five per server, never query strings) and
+  a link to the company's privacy page. Servers missing from the database say
+  why your lists block them. Each
   blocked request is sorted by pairing the time Chrome matched a rule with
   the time the request was blocked; requests blocked after Chrome's last
   report wait under **Not sorted yet**, so the types always add up to the
@@ -96,6 +127,11 @@ rollback: replace the files in place and reload. Device settings stay local.
   **Show what was blocked** asks Chrome for access and reloads the page.
   Counts exclude allows and hidden elements and count repeated requests, not
   unique domains. No feedback permission is used.
+  **Hidden on this page** lists the sections hidden here, yours first. **Peek**
+  shows one outlined for a moment. **Show again** keeps it visible on this
+  site without a reload, and **Hide again** undoes that. Showing a list's hide
+  again adds a `site#@#selector` rule to My rules; showing your own hide
+  removes it.
   The optional HaGeZi TIF Mini list flags requests to listed domains. A hit
   is not proof of an infection, and no hits does not establish that a site
   is safe. This does not scan files or block top-level navigation.
@@ -129,9 +165,12 @@ entries are reported. Core replacements and extra lists share Chrome's
 30,000 dynamic-rule capacity with personal rules. Failed downloads or
 over-budget changes keep the last working configuration.
 
-`npm run build` fetches EasyList, EasyPrivacy and EasyList Cookie List from
-their publishers, verifies the list format, hashes each source, translates the
-supported subset and writes a report to `dist/report.json`. Equivalent
+`npm run build` fetches EasyList, EasyPrivacy, EasyList Cookie List and
+Fanboy's Notifications from their publishers, verifies the list format, hashes
+each source, translates the supported subset and writes a report to
+`dist/report.json`. It also fetches Ghostery's Tracker Database and keeps only
+the names, categories, countries and links the panel shows, in
+`data/entities.json`. Equivalent
 hostname conditions share Chrome rules. Lists use the guaranteed 30,000-rule
 allocation; over-budget builds fail rather than discarding the tail. The
 converter only accepts simple anchored HTTP(S) regexes. Unsupported syntax
@@ -140,7 +179,9 @@ download, invalid generated rule, or empty network ruleset prevents a new
 package from replacing the last working build.
 
 Original code is MIT. EasyList-derived data has separate dual-licensing terms;
-the Fanboy cookie list has its own CC BY 3.0 terms. `CREDITS` ships with the
+the Fanboy cookie and notifications lists have their own CC BY 3.0 terms. The
+company data in `data/entities.json` is adapted from Ghostery's Tracker
+Database under CC BY-NC-SA 4.0 (non-commercial). `CREDITS` ships with the
 extension. Read the upstream terms linked there before redistributing derived
 filter data. An MIT code license does not relicense that data.
 
@@ -160,8 +201,10 @@ rebuilds and tests current lists. The browser suite checks an unchanged
 install without site access (including a real Chrome toolbar invocation over the
 isolated test browser's local debugging pipe), the real side panel with release
 permissions plus granted site access (live counts across navigation, a worker
-restart and a new tab, Allow and Undo, the site switch), and a disposable editor
-harness with test-only permissions.
+restart and a new tab, server details, Allow and Undo, the site switch, and
+hidden sections), and a disposable editor harness with test-only permissions
+(Simple and Advanced, My rules, tracking codes, pings and notification pop-ups,
+each with a negative control).
 
 `npm run benchmark` needs OpenSSL. It maps all hosts to loopback and serves
 fixed scripts over local HTTPS. For each preset it alternates 20 paired
@@ -197,6 +240,12 @@ site. The rules file shrank from 34.6 MB to 7.6 MB, and the background worker's
 memory went from 64.4 MB to 14.1 MB. Chrome stops an idle worker after about
 30 seconds. Restarting it now costs about 25 ms of CPU instead of 65 ms.
 
+Version 1.5.0 keeps the extra data off the pages you visit. Company names (824 KB)
+are read only by the panel and Settings. The Notifications hiding index (185 KB)
+loads only while **Sign-up and notification pop-ups** is on. Downloaded lists
+without hiding rules, such as the 2.5 MB threats list, are no longer read for
+page hiding each time the worker starts.
+
 These are development measurements, not release certification.
 `dist/report.json` records per-list source hashes, converted and skipped
 counts, and remaining rule capacity.
@@ -204,6 +253,6 @@ counts, and remaining rule capacity.
 ## Privacy
 
 No analytics or network service is operated by this project. The build downloads
-only the publicly named filter lists. Personal filters and site exceptions are
+only the publicly named filter lists and Ghostery's Tracker Database. Personal filters and site exceptions are
 stored in Chrome's local extension storage and are not synchronized or
 packaged. Page access is optional and is requested explicitly by the user.

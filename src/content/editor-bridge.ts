@@ -1,4 +1,5 @@
 import { validUserSelector } from "../ui/selectors.js";
+import { sectionText } from "./section-text.js";
 
 export function selectorFor(element: Element): string {
   // Ad and paywall scripts give their frames a new random id on every load.
@@ -34,7 +35,7 @@ if (!bridge.sbaEditorBridge) chrome.runtime.onMessage.addListener((message, _sen
   if (!["COUNT_SELECTOR", "ANCESTOR_SELECTOR", "NARROW_SELECTOR", "SIMILAR_SELECTOR"].includes(message.type)) return;
   const element = selectionElement(message.selector);
   if (!element) return sendResponse({ count: 0 });
-  if (message.type === "COUNT_SELECTOR") return sendResponse({ count: count(message.selector) });
+  if (message.type === "COUNT_SELECTOR") return sendResponse({ count: count(message.selector), text: sectionText(element) });
   if (message.type === "ANCESTOR_SELECTOR") {
     const parent = element.parentElement;
     if (!parent || parent === document.body || parent === document.documentElement) return sendResponse({ selector: message.selector });

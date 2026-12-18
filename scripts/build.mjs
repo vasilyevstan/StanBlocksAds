@@ -3,6 +3,7 @@ import { copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promis
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { compactTrackerDb } from "../src/shared/entities.ts";
 import { convertFilters, indexCosmetics, packNetworkRules, safeNetworkRules } from "../src/shared/filters.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -14,7 +15,10 @@ const definitions = [
   ["ads", "easylist", "EasyList", "https://easylist.to/easylist/easylist.txt"],
   ["trackers", "easyprivacy", "EasyPrivacy", "https://easylist.to/easylist/easyprivacy.txt"],
   ["cookies", "cookies", "EasyList Cookie List", "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt"],
+  ["notifications", "notifications", "Fanboy's Notifications", "https://secure.fanboy.co.nz/fanboy-notifications.txt"],
 ];
+// Lists whose hiding rules get their own index, loaded only while their switch is on.
+const separate = new Set(["notifications"]);
 
 function hash(text) {
   return createHash("sha256").update(text).digest("hex");
@@ -27,6 +31,7 @@ await mkdir(join(stage, "rules"), { recursive: true });
 const ruleResources = [];
 const reports = [];
 let cosmeticRules = [];
+const separateRules = new Map();
 let regexCount = 0;
 
 for (const [id, file, title, source] of definitions) {
@@ -43,7 +48,8 @@ for (const [id, file, title, source] of definitions) {
     if (rule.id !== i + 1 || !rule.action.type || !(c.urlFilter || c.requestDomains?.length || c.regexFilter) ||
         (c.urlFilter && /[^\x20-\x7e]/.test(c.urlFilter))) throw new Error(`${id}: invalid rule ${rule.id}`);
   }
-  if (conversion.cosmetic.length) {
+  if (separate.has(id)) separateRules.set(id, conversion.cosmetic);
+  else if (conversion.cosmetic.length) {
     cosmeticRules.push(...conversion.cosmetic.map((rule) => ({ ...rule, list: id })));
   }
   if (selected.length) {
@@ -67,6 +73,23 @@ cosmeticRules = [...new Map(cosmeticRules.map((rule) =>
 
 const index = indexCosmetics(cosmeticRules);
 await writeFile(join(stage, "rules/cosmetics.json"), JSON.stringify(index));
+let separateCount = 0;
+for (const [id, rules] of separateRules) {
+  const unique = [...new Map(rules.map((rule) =>
+    [`${rule.selector}\0${rule.include.join(",")}\0${rule.exclude.join(",")}\0${rule.exception}`, rule])).values()];
+  separateCount += unique.length;
+  await writeFile(join(stage, "rules", `${id}-cosmetics.json`), JSON.stringify(indexCosmetics(unique)));
+}
+
+// Who runs each server, for the side panel and My rules (adapted from Ghostery's Tracker Database).
+const trackerDbFile = fixtures ? join(root, "test/fixtures/trackerdb.json") : join(cache, "trackerdb.json");
+const trackerDbText = await readFile(trackerDbFile, "utf8");
+const entities = compactTrackerDb(JSON.parse(trackerDbText));
+if (!fixtures && Object.keys(entities.d).length < 1000) throw new Error("Tracker Database: too few domains");
+await mkdir(join(stage, "data"));
+await writeFile(join(stage, "data/entities.json"), JSON.stringify(entities));
+const entitiesSource = fixtures ? "test/fixtures/trackerdb.json"
+  : JSON.parse(await readFile(join(cache, "trackerdb.source.json"), "utf8")).source;
 
 const manifest = JSON.parse(await readFile(join(root, "src/manifest.json"), "utf8"));
 manifest.declarative_net_request.rule_resources = ruleResources;
@@ -82,6 +105,11 @@ await writeFile(join(stage, "report.json"), JSON.stringify({
   guaranteedStaticRuleBudget: 30_000,
   genericCosmeticSelectors: cosmeticRules.filter((rule) => !rule.include.length && !rule.exception).length,
   lists: reports,
+  entities: {
+    source: entitiesSource, sha256: hash(trackerDbText), license: "CC BY-NC-SA 4.0",
+    domains: Object.keys(entities.d).length, trackers: Object.keys(entities.p).length,
+    organizations: Object.keys(entities.o).length,
+  },
 }, null, 2) + "\n");
 await copyFile(join(root, "CREDITS"), join(stage, "CREDITS"));
 await copyFile(join(root, "LICENSE"), join(stage, "LICENSE"));
@@ -128,7 +156,8 @@ try {
   throw error;
 }
 await rm(previous, { recursive: true, force: true });
-console.log(`Built ${reports.reduce((sum, item) => sum + item.networkBuilt, 0)} network rules and ${cosmeticRules.length} cosmetic rules.`);
+console.log(`Built ${reports.reduce((sum, item) => sum + item.networkBuilt, 0)} network rules and ${cosmeticRules.length + separateCount} cosmetic rules.`);
+console.log(`Server owners: ${Object.keys(entities.d).length} domains, ${Object.keys(entities.o).length} organizations.`);
 console.log(`Cosmetics: ${Object.keys(index).length} host and selector keys.`);
 for (const item of reports) {
   console.log(`${item.title}: ${item.networkCovered}/${item.networkParsed} filters in ${item.networkBuilt} rules, ${item.cosmeticsParsed} cosmetic; skipped ${JSON.stringify(item.skipped)}`);

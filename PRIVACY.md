@@ -1,6 +1,6 @@
 # StanBlocksAds privacy policy
 
-Effective December 18, 2026 · Version 1.4.1
+Effective December 18, 2026 · Version 1.5.0
 
 StanBlocksAds filters ads, trackers and other unwanted page elements. It
 does not require an account, run analytics, sell data, or send your browsing
@@ -16,14 +16,26 @@ history, page contents or personal filters to the developer.
 - With site access, the extension notices which requests Chrome blocked in each
   tab (Chrome's `webRequest` error events) to show live counts and the servers
   they came from. It keeps only the server name, resource type, frame number,
-  a count and the times of the blocks (to sort them into ads, trackers and
-  other blocks), in memory and session storage. This is cleared when the tab
-  navigates to a new page or closes, and when the browser session ends. It does
-  not keep full addresses or query strings, read request or page contents, or
-  change requests.
+  a count, the times of the blocks (to sort them into ads, trackers and
+  other blocks) and the paths of up to five blocked files per server (such as
+  `/ads/banner.js`, never the query string), in memory and session storage.
+  This is cleared when the tab navigates to a new page or closes, and when the
+  browser session ends. It does not keep full addresses or query strings, or
+  read request or page contents.
+- The names of the companies behind blocked servers come from a copy of
+  Ghostery's Tracker Database included in the extension. Looking a server up
+  happens on your device; nothing is sent to Ghostery or anyone else.
+- With **Remove tracking codes from opened links** on (Strict, or chosen under
+  Fine-tune), Chrome removes common tracking parameters, such as `utm_source`
+  and `fbclid`, from the address of a page you open before it loads. The
+  extension does not see or store the removed values.
 - With page access, cleanup examines page elements, attributes and visibility.
-  The picker uses the element you select, its CSS selector and, where
-  applicable, an image or frame host and path. The optional YouTube feature
+  When the panel is open, **Hidden on this page** reads which sections are
+  hidden on the current page and a few words of their text, to list them;
+  this is not stored. The picker uses the element you select, its CSS selector
+  and, where applicable, an image or frame host and path. When you keep an
+  item hidden, up to 80 characters of its text are saved with the rule as its
+  name in My rules. The optional YouTube feature
   checks player state and available skip controls. This processing stays in
   your browser. The extension does not record screenshots or keystrokes.
 - Chrome stores your preferences, paused or selected sites, saved and

@@ -8,24 +8,33 @@
     <a href="#lists">Extra filters</a>
     <a href="#customize">My rules</a>
   </nav>
+  <fieldset id="mode" class="mode">
+    <legend class="visually-hidden">Settings mode</legend>
+    <label><input type="radio" name="mode" value="simple" checked>Simple</label>
+    <label><input type="radio" name="mode" value="advanced">Advanced</label>
+  </fieldset>
 </header>
 <main>
-  <p id="scope" class="warning" hidden></p>
+  <p class="visually-hidden" id="mode-status" role="status"></p>
+  <div id="scope" class="warning notice" hidden><p id="scope-text"></p><button class="quiet" data-reveal="only" data-simple>Change in Advanced</button></div>
   <section id="general" aria-labelledby="protection-title">
     <h2 id="protection-title">Protection level</h2>
     <p id="access"></p>
     <div id="presets" role="radiogroup" aria-labelledby="protection-title"></div>
-    <details id="adjust"><summary>Fine-tune protection <output id="level"></output></summary>
-      <p>Switching levels resets these five switches. It keeps your other settings and rules.</p>
+    <div id="custom-level" class="warning notice" data-simple hidden><p id="custom-level-text"></p><button class="quiet" data-reveal="adjust">Change in Advanced</button></div>
+    <h3>Also hide</h3>
+    <div class="switches" id="extras"></div>
+    <p id="extra-note"></p>
+    <details id="adjust" data-advanced><summary>Fine-tune protection <output id="level"></output></summary>
+      <p>Choosing a level resets these switches. It keeps your other settings and rules.</p>
       <div class="switches" id="switches"></div>
-      <h3>Also hide</h3>
-      <div class="switches" id="extras"></div>
-      <p id="extra-note">These two options need page cleanup. Pop-ups include newsletter, survey and notification prompts.</p>
+      <p id="switch-note" class="hint">Removing tracking codes needs access to websites. A paused site is left untouched.</p>
     </details>
     <h3>Toolbar and right-click</h3>
     <div class="switches" id="controls"></div>
     <p>Click the shield to see this tab’s counts. Right-click an ad on a website, not on this settings page. Or right-click the shield and choose <strong>Pick an ad on this page</strong>.</p>
-    <details id="tools"><summary>Developer tools</summary>
+    <div id="developer-on" class="warning notice" data-simple hidden><p id="developer-text"></p><button class="quiet" data-reveal="tools">Change in Advanced</button></div>
+    <details id="tools" data-advanced><summary>Developer tools</summary>
       <div class="switches" id="developer"></div>
       <p>Reopen DevTools after changing its panel setting. Debug output includes counts only.</p>
     </details>
@@ -37,57 +46,90 @@
     <p>Turn on a list to download rules from its publisher and use them immediately. You can turn it off here at any time.</p>
     <p class="status" id="list-status" role="status"></p>
     <div class="feature row"><div><h3>Potential threats</h3>
-      <p>Block requests to domains on <a id="threat-source" target="_blank" rel="noreferrer">HaGeZi TIF Mini</a> and show matches in the panel. This doesn’t scan files or stop page visits.</p></div>
+      <p>Block requests to domains on <a id="threat-source" target="_blank" rel="noreferrer">HaGeZi TIF Mini<span class="visually-hidden"> (opens in a new tab)</span></a> and show matches in the panel. This doesn’t scan files or stop page visits.</p></div>
       <button id="threats" aria-label="Potential threats" aria-pressed="false">Turn on</button>
     </div>
     <h3>Languages and other filters</h3>
     <div class="actions"><select id="catalog" aria-label="Additional list"><option value="">Choose a filter</option></select><button id="add-list" disabled>Turn on</button><a id="source" target="_blank" rel="noreferrer" hidden>Source</a></div>
     <p id="list-help"></p>
     <div id="extra-lists"></div>
-    <details><summary>Add a list by URL</summary>
+    <details data-advanced><summary>Add a list by URL</summary>
       <label for="list-url">Direct HTTPS link to a plain-text list you trust</label>
       <div class="actions"><input type="url" id="list-url" placeholder="https://example.org/filters.txt" autocomplete="off"><button id="add-url">Download and use</button></div>
     </details>
     <h3>List updates</h3>
     <p>Updates contact list publishers directly. Only supported rules are used.</p>
     <div class="row"><div class="switches" id="updates"></div><button id="refresh">Update now</button></div>
-    <details><summary>Sources and rule counts</summary><div id="active-lists"></div><p id="totals"></p></details>
+    <details data-advanced><summary>Sources and rule counts</summary><div id="active-lists"></div><p id="totals"></p></details>
   </section>
   <section id="customize" hidden aria-labelledby="rules-title"><h2 id="rules-title">My rules</h2>
-    <h3 id="paused-title">Paused sites</h3>
-    <p>StanBlocksAds blocks nothing on these sites or their subdomains.</p>
-    <div id="paused-sites" class="stack" aria-labelledby="paused-title"></div>
+    <p>Changes you made for particular sites. They apply right away; reload open pages to see them.</p>
+    <div id="draft-note" class="warning notice" data-simple hidden><p>You have unsaved changes in the rule editor.</p><button class="quiet" data-reveal="rules">Review in Advanced</button></div>
+    <div class="rule-list"><h3 id="off-title">Sites where blocking is off</h3>
+      <p class="hint">Nothing is blocked or hidden on these sites or their subdomains.</p>
+      <ul id="off-sites" class="rules" aria-labelledby="off-title"></ul></div>
+    <div class="rule-list"><h3 id="allowed-title">Allowed servers</h3>
+      <p class="hint">These load even though your lists block them.</p>
+      <ul id="allowed" class="rules" aria-labelledby="allowed-title"></ul></div>
+    <div class="rule-list"><h3 id="mine-title">Blocked by you</h3>
+      <p class="hint">Blocked in addition to your lists.</p>
+      <ul id="blocked-by-you" class="rules" aria-labelledby="mine-title"></ul></div>
+    <div class="rule-list"><h3 id="hidden-title">Hidden sections</h3>
+      <p class="hint">Parts of websites you chose to hide.</p>
+      <ul id="hidden-sections" class="rules" aria-labelledby="hidden-title"></ul></div>
+    <div class="rule-list" id="shown-box" hidden><h3 id="shown-title">Shown again</h3>
+      <p class="hint">Sections your lists hide that you chose to show.</p>
+      <ul id="shown" class="rules" aria-labelledby="shown-title"></ul></div>
+    <div id="other-rules" class="row" data-simple hidden><p id="other-text"></p><button class="quiet" data-reveal="rules">Show them in Advanced</button></div>
     <p class="status" id="paused-status" role="status" hidden></p>
-    <h3>Hidden sections</h3>
-    <p>Right-click an ad on a website to preview what you’ll hide. Save it for that site or cancel to leave the page unchanged.</p>
-    <div id="saved-rules" class="stack" aria-label="Saved visual filters"></div>
-    <details><summary>Build a rule</summary>
-      <select id="operation" aria-label="Rule type">
-        <option value="block">Block requests starting with a URL</option><option value="hide">Hide a section on a site</option>
-        <option value="page">Allow this exact page</option><option value="domain">Allow a domain and subdomains</option>
-      </select>
-      <label id="target-label" for="target">URL</label><input id="target" autocomplete="off">
-      <input id="css" hidden aria-label="CSS selector" placeholder=".sponsored">
-      <div class="actions"><button id="append">Add to editor</button></div>
-    </details>
-    <details id="editor"><summary>Edit or import rules</summary>
-    <label for="import">Append a private text file</label><input id="import" type="file" accept=".txt,text/plain">
-    <label for="rules">Rules to apply</label><textarea id="rules" spellcheck="false" placeholder="||ads.example^&#10;example.com##.sponsored"></textarea>
-    <details><summary>Syntax help and disabled filters</summary>
-      <p>One filter per line. Use <code>||ads.example^</code> for requests, <code>news.example##.promo</code> to hide a section, or <code>@@||news.example^$document</code> to allow a site. Move lines between editors to disable or restore them.</p>
-      <div class="actions"><button id="disable">Disable selected lines</button><button id="enable">Restore selected lines</button></div>
-      <label for="disabled">Disabled filters</label><textarea id="disabled" spellcheck="false"></textarea>
-    </details>
-    </details>
-    <details><summary>Block only on selected domains</summary>
-      <label for="only">One domain per line, including its subdomains. Leave empty to block everywhere except allowed sites.</label>
-      <textarea id="only" spellcheck="false" placeholder="news.example"></textarea>
-    </details>
-    <div class="actions"><button id="preview-rules">Check rules</button><button class="primary" id="save-rules">Save rules</button></div>
-    <p class="status" id="rule-status" role="status" aria-live="polite"></p>
+    <p class="visually-hidden" id="rules-announce" role="status"></p>
+    <form id="add-rule" class="add-rule" novalidate>
+      <h3 id="add-title">Add a rule</h3>
+      <p class="hint">It’s usually easier from the shield on the site itself.</p>
+      <fieldset><legend>What should happen?</legend>
+        <label><input type="radio" name="kind" value="block" checked>Block a server everywhere</label>
+        <label><input type="radio" name="kind" value="allow">Allow a server on one site</label>
+        <label><input type="radio" name="kind" value="off">Turn blocking off for a site</label>
+        <label data-advanced><input type="radio" name="kind" value="hide">Hide a section on a site</label>
+        <label data-advanced><input type="radio" name="kind" value="page">Allow one exact page</label>
+        <label data-advanced><input type="radio" name="kind" value="prefix">Block addresses starting with</label>
+      </fieldset>
+      <div class="fields">
+        <div id="field-server"><label for="server" id="server-label">Server or web address</label>
+          <input id="server" autocomplete="off" spellcheck="false" inputmode="url" aria-describedby="server-hint add-error">
+          <p id="server-hint" class="hint">For example popads.net. You can paste a full link.</p></div>
+        <div id="field-site" hidden><label for="site" id="site-label">On site</label>
+          <input id="site" autocomplete="off" spellcheck="false" inputmode="url" aria-describedby="site-hint add-error">
+          <p id="site-hint" class="hint">Includes its subdomains.</p></div>
+        <div id="field-selector" hidden><label for="selector">CSS selector</label>
+          <input id="selector" autocomplete="off" spellcheck="false" placeholder=".sponsored" aria-describedby="add-error"></div>
+      </div>
+      <p id="add-preview" class="add-preview" aria-live="polite"></p>
+      <p id="add-error" class="status error" aria-live="polite"></p>
+      <div class="actions"><button class="primary" id="add-button" type="submit" disabled>Add</button></div>
+      <ul id="add-done" class="rules" aria-label="Added rules"></ul>
+    </form>
+    <section id="editor-box" data-advanced aria-labelledby="editor-title">
+      <h3 id="editor-title">Rule editor <output id="editor-state"></output></h3>
+      <p class="hint">One rule per line in Adblock Plus syntax. Changes here apply when you choose Save rules.</p>
+      <label for="rules">Rules</label><textarea id="rules" spellcheck="false" placeholder="||ads.example^&#10;example.com##.sponsored"></textarea>
+      <label for="import">Add rules from a file…</label><input id="import" type="file" accept=".txt,text/plain">
+      <details><summary>Syntax help and disabled rules</summary>
+        <p>One filter per line. Use <code>||ads.example^</code> for requests, <code>news.example##.promo</code> to hide a section, <code>news.example#@#.promo</code> to show it again, or <code>@@||news.example^$document</code> to allow a site. Move lines between editors to disable or restore them.</p>
+        <div class="actions"><button type="button" id="disable">Disable selected lines</button><button type="button" id="enable">Restore selected lines</button></div>
+        <label for="disabled">Disabled rules</label><textarea id="disabled" spellcheck="false"></textarea>
+      </details>
+      <details id="only-box"><summary>Block only on selected sites</summary>
+        <label for="only">One domain per line, including its subdomains. Leave empty to block everywhere except allowed sites.</label>
+        <textarea id="only" spellcheck="false" placeholder="news.example"></textarea>
+      </details>
+      <div class="actions"><button type="button" id="preview-rules">Check rules</button><button class="primary" type="button" id="save-rules">Save rules</button><button type="button" class="quiet" id="discard-rules">Discard changes</button></div>
+      <p class="status" id="rule-status" role="status" aria-live="polite"></p>
+    </section>
   </section>
   <footer>
-    <p>Settings and personal rules stay on this device. <a href="https://github.com/vasilyevstan/StanBlocksAds/blob/main/PRIVACY.md" target="_blank" rel="noreferrer">Privacy</a></p>
+    <p>Settings and personal rules stay on this device. <a href="https://github.com/vasilyevstan/StanBlocksAds/blob/main/PRIVACY.md" target="_blank" rel="noreferrer">Privacy<span class="visually-hidden"> (opens in a new tab)</span></a></p>
+    <p class="made">© 2026 Stan Vasilyev · <a href="https://github.com/vasilyevstan" target="_blank" rel="noreferrer">github.com/vasilyevstan<span class="visually-hidden"> (opens in a new tab)</span></a></p>
     <details><summary>Filter sources and licenses</summary><p id="credits"></p></details>
   </footer>
 </main>
