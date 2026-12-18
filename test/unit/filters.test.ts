@@ -37,23 +37,21 @@ describe("filter conversion", () => {
     expect(sortBlocks({ total: 1, sources: [{ host: "a.test", type: "image", frameId: 0, count: 1, times: [100] }] },
       [at("ads", 200)], lists).counts).toEqual({ ads: 0, trackers: 0, threats: 0, other: 0, unsorted: 1 });
   });
-  it("keeps sorting new blocks on a long-lived page and asks for a shield click only when it helps", () => {
-    const at = (timeStamp: number) => ({ rule: { ruleId: 1, rulesetId: "ads" }, tabId: 9, timeStamp });
-    const lists = [{ id: "ads", networkBuilt: 5, nonBlockIds: [] }];
+  it("keeps sorted blocks sorted on a busy page and asks for a shield click only when it helps", () => {
+    const at = (rulesetId: string, timeStamp: number) => ({ rule: { ruleId: 1, rulesetId }, tabId: 9, timeStamp });
+    const lists = [{ id: "ads", networkBuilt: 5, nonBlockIds: [] }, { id: "trackers", networkBuilt: 5, nonBlockIds: [] }];
     const log: BlockLog = { total: 0, sources: {} };
     recordBlock(log, "https://old.test/a.js", "script", 0);
-    // Only the newest three times are kept, across sources.
-    for (let i = 0; i < 4; i++) recordBlock(log, "https://busy.test/p.gif", "image", 0, 100 * i, 300, 3);
-    recordBlock(log, "https://new.test/n.js", "script", 0, 400, 300, 3);
-    expect(Object.values(log.sources).map((s) => [s.host, s.count, s.times ?? []]))
-      .toEqual([["old.test", 1, []], ["busy.test", 4, [200, 300]], ["new.test", 1, [400]]]);
-    const sources = Object.values(log.sources);
-    // The newest blocks still pair with Chrome's matches.
-    const sorted = sortBlocks({ total: log.total, sources }, [at(300), at(400)], lists);
-    expect([sorted.counts.ads, sorted.counts.unsorted, sorted.waiting]).toEqual([2, 4, 1]);
-    // Blocks without a kept time stay listed but never ask for a shield click that cannot sort them.
-    expect(sortBlocks({ total: log.total, sources }, [at(200), at(300), at(400)], lists).waiting).toBe(0);
-    expect(sorted.groups.unsorted.map((h) => [h.host, h.count])).toEqual([["busy.test", 3], ["old.test", 1]]);
+    // Three times are kept per page: three ad blocks fill the limit, two tracker blocks come after it.
+    for (const t of [0, 1, 2]) recordBlock(log, "https://ads.test/p.gif", "image", 0, t, 300, 3);
+    for (const t of [3, 4]) recordBlock(log, "https://pixel.test/t.gif", "image", 0, t, 300, 3);
+    const matches = [at("ads", 0.1), at("ads", 1.1), at("ads", 2.1), at("trackers", 3.1), at("trackers", 4.1)];
+    const sorted = sortBlocks({ total: log.total, sources: Object.values(log.sources) }, matches, lists);
+    // The ad blocks stay sorted; blocks without a kept time are listed but never ask for a shield click that cannot sort them.
+    expect([sorted.counts.ads, sorted.counts.trackers, sorted.counts.unsorted, sorted.waiting]).toEqual([3, 0, 3, 0]);
+    expect(sorted.groups.unsorted.map((h) => [h.host, h.count])).toEqual([["pixel.test", 2], ["old.test", 1]]);
+    // A kept block without Chrome's match yet is waiting: a later read can sort it.
+    expect(sortBlocks({ total: log.total, sources: Object.values(log.sources) }, matches.slice(0, 2), lists).waiting).toBe(1);
   });
   it("preserves URL protocols and compound attribute selectors and anchors document exceptions", () => {
     const rule = 'DIV[id="block1"][class="one two"]';

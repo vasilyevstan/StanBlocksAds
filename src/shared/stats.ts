@@ -44,8 +44,9 @@ export type BlockLog = { total: number; sources: Record<string, BlockedSource>; 
 export type BlockedHost = { host: string; count: number; types: string[]; frameIds: number[] };
 
 // Keep only what the panel shows: host, resource type and frame, never paths or query strings.
-// Keeps the newest `timeCap` block times, so a long-lived page keeps sorting its new blocks.
-export function recordBlock(log: BlockLog, url: string, type: string, frameId: number, at?: number, cap = 300, timeCap = 2000): void {
+// Keeps the first `timeCap` block times of a page. A kept time is never dropped, so a sorted block stays sorted;
+// later blocks are listed under "Not sorted yet".
+export function recordBlock(log: BlockLog, url: string, type: string, frameId: number, at?: number, cap = 300, timeCap = 3000): void {
   let host: string;
   try { host = new URL(url).hostname; } catch { return; }
   if (!host) return;
@@ -54,16 +55,9 @@ export function recordBlock(log: BlockLog, url: string, type: string, frameId: n
   let source = log.sources[key];
   if (source) source.count++;
   else if (Object.keys(log.sources).length < cap) source = log.sources[key] = { host, type, frameId, count: 1 };
-  if (!source || at === undefined) return;
+  if (!source || at === undefined || (log.timed ?? 0) >= timeCap) return;
   (source.times ??= []).push(at);
   log.timed = (log.timed ?? 0) + 1;
-  if (log.timed <= timeCap) return;
-  let oldest: number[] | undefined;
-  for (const { times } of Object.values(log.sources)) {
-    if (times?.length && (!oldest || times[0] < oldest[0])) oldest = times;
-  }
-  oldest?.shift();
-  log.timed--;
 }
 
 function addHost(hosts: Map<string, BlockedHost>, { host, type, frameId }: BlockedSource, count: number): void {
