@@ -51,8 +51,8 @@ describe("live block log", () => {
 
   it("stops adding sources at the cap but keeps the total exact", () => {
     const log: BlockLog = { total: 0, sources: {} };
-    for (let i = 0; i < 5; i++) recordBlock(log, `https://h${i}.example/`, "image", 0, 3);
-    recordBlock(log, "https://h0.example/again", "image", 0, 3);
+    for (let i = 0; i < 5; i++) recordBlock(log, `https://h${i}.example/`, "image", 0, undefined, 3);
+    recordBlock(log, "https://h0.example/again", "image", 0, undefined, 3);
     expect(log.total).toBe(6);
     expect(Object.keys(log.sources)).toHaveLength(3);
     expect(blockedHosts(log)[0]).toMatchObject({ host: "h0.example", count: 2 });

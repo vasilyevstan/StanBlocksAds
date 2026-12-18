@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { convertFilters, cosmeticsForHost, networkPath, packNetworkRules } from "../../src/shared/filters.js";
 import { compileList } from "../../src/background/subscriptions.js";
 import { subscriptionURL } from "../../src/shared/sources.js";
-import { countBlocks, numberRules } from "../../src/shared/stats.js";
+import { countBlocks, numberRules, recordBlock, sortBlocks, type BlockLog } from "../../src/shared/stats.js";
 
 describe("filter conversion", () => {
   it("counts repeated blocks by source and never counts an allow, pause or missing rule as a threat", () => {
@@ -16,15 +16,42 @@ describe("filter conversion", () => {
       hit(other.id), hit(tracker.id), hit(10, "missing")], [{ id: "ads", networkBuilt: 2, nonBlockIds: [2] }]))
       .toEqual({ total: 5, ads: 1, trackers: 1, threats: 2, other: 1 });
   });
-  it("splits only the latest blocks so the split adds up to the live total of the current page", () => {
+  it("sorts each blocked request into the list whose rule blocked it, by the time of the block", () => {
     const at = (rulesetId: string, timeStamp: number) => ({ rule: { ruleId: 1, rulesetId }, tabId: 9, timeStamp });
     const lists = [{ id: "ads", networkBuilt: 5, nonBlockIds: [] }, { id: "trackers", networkBuilt: 5, nonBlockIds: [] }];
-    // The previous page's unload beacons (trackers at 1 and 2) come first; this page blocked one ad and one tracker.
-    const matches = [at("trackers", 4), at("trackers", 1), at("ads", 3), at("trackers", 2), at("missing", 5)];
-    expect(countBlocks(matches, lists, 2)).toEqual({ total: 2, ads: 1, trackers: 1, threats: 0, other: 0 });
-    expect(countBlocks(matches, lists, 0).total).toBe(0);
-    expect(countBlocks(matches, lists, 9).total).toBe(4);
-    expect(countBlocks(matches, lists).total).toBe(4);
+    const log = { total: 0, sources: {} as BlockLog["sources"] };
+    // Two blocks in the same millisecond, an ad and a tracker: the closest match wins, not the first.
+    recordBlock(log, "https://ads.test/banner.png", "image", 0, 1000.2);
+    recordBlock(log, "https://pixel.test/p.gif", "image", 0, 1000.5);
+    recordBlock(log, "https://ads.test/frame.html", "sub_frame", 4, 1500);
+    recordBlock(log, "https://late.test/x.js", "script", 0, 2000);
+    // The previous page's unload beacon (a tracker at 900) has no request on this page.
+    const matches = [at("trackers", 900), at("trackers", 1000.6), at("ads", 1000.3), at("ads", 1500.1), at("missing", 1700)];
+    const sorted = sortBlocks({ total: log.total, sources: Object.values(log.sources) }, matches, lists);
+    expect(sorted.counts).toEqual({ ads: 2, trackers: 1, threats: 0, other: 0, unsorted: 1 });
+    expect(sorted.groups.ads).toEqual([{ host: "ads.test", count: 2, types: ["image", "sub_frame"], frameIds: [0, 4] }]);
+    expect(sorted.groups.trackers.map((h) => h.host)).toEqual(["pixel.test"]);
+    // Blocked after Chrome's last report: known by server, not yet by list.
+    expect(sorted.groups.unsorted.map((h) => h.host)).toEqual(["late.test"]);
+    // Negative control: a match too far from any request is never paired.
+    expect(sortBlocks({ total: 1, sources: [{ host: "a.test", type: "image", frameId: 0, count: 1, times: [100] }] },
+      [at("ads", 200)], lists).counts).toEqual({ ads: 0, trackers: 0, threats: 0, other: 0, unsorted: 1 });
+  });
+  it("keeps sorted blocks sorted on a busy page and asks for a shield click only when it helps", () => {
+    const at = (rulesetId: string, timeStamp: number) => ({ rule: { ruleId: 1, rulesetId }, tabId: 9, timeStamp });
+    const lists = [{ id: "ads", networkBuilt: 5, nonBlockIds: [] }, { id: "trackers", networkBuilt: 5, nonBlockIds: [] }];
+    const log: BlockLog = { total: 0, sources: {} };
+    recordBlock(log, "https://old.test/a.js", "script", 0);
+    // Three times are kept per page: three ad blocks fill the limit, two tracker blocks come after it.
+    for (const t of [0, 1, 2]) recordBlock(log, "https://ads.test/p.gif", "image", 0, t, 300, 3);
+    for (const t of [3, 4]) recordBlock(log, "https://pixel.test/t.gif", "image", 0, t, 300, 3);
+    const matches = [at("ads", 0.1), at("ads", 1.1), at("ads", 2.1), at("trackers", 3.1), at("trackers", 4.1)];
+    const sorted = sortBlocks({ total: log.total, sources: Object.values(log.sources) }, matches, lists);
+    // The ad blocks stay sorted; blocks without a kept time are listed but never ask for a shield click that cannot sort them.
+    expect([sorted.counts.ads, sorted.counts.trackers, sorted.counts.unsorted, sorted.waiting]).toEqual([3, 0, 3, 0]);
+    expect(sorted.groups.unsorted.map((h) => [h.host, h.count])).toEqual([["pixel.test", 2], ["old.test", 1]]);
+    // A kept block without Chrome's match yet is waiting: a later read can sort it.
+    expect(sortBlocks({ total: log.total, sources: Object.values(log.sources) }, matches.slice(0, 2), lists).waiting).toBe(1);
   });
   it("preserves URL protocols and compound attribute selectors and anchors document exceptions", () => {
     const rule = 'DIV[id="block1"][class="one two"]';
