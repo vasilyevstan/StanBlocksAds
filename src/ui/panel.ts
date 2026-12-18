@@ -1,6 +1,6 @@
 import { networkPath, networkPathHelp } from "../shared/filters.js";
 import { getSettings, pausedEntry, saveSettings, siteExcluded, type Settings } from "../shared/settings.js";
-import { countBlocks, type BlockedHost, type BlockedSource } from "../shared/stats.js";
+import { countBlocks, sortBlocks, type BlockedHost, type BlockedSource, type Group, type ListInfo, type SortedBlocks } from "../shared/stats.js";
 import { toolbarTitle } from "../shared/toolbar.js";
 import { tabChange } from "./tab-change.js";
 import { validUserSelector } from "./selectors.js";
@@ -147,71 +147,152 @@ function allowFilter(host: string): string {
   return `@@||${host}^$${topDomains ? "top" : "domain"}=${hostname}`;
 }
 
+const groupNames: [Group, string][] = [
+  ["ads", "Ads"], ["trackers", "Trackers"], ["threats", "Potential threats"], ["other", "Other blocks"], ["unsorted", "Not sorted yet"],
+];
+// Groups the user opened stay open while live counts update.
+const openGroups = new Set<Group>();
+const here = (entry: BlockedHost) => allowFrame !== undefined && allowFrame > 0 && entry.frameIds.includes(allowFrame);
+const hereFirst = (hosts: BlockedHost[]) => [...hosts].sort((a, b) => Number(here(b)) - Number(here(a)));
+const allowedFilters = () => new Set((panelSettings?.customFilters ?? "").split(/\r?\n/));
+
+function sourceItem(entry: BlockedHost, allowed: Set<string>): HTMLLIElement {
+  const item = document.createElement("li");
+  const name = document.createElement("span");
+  name.className = "host";
+  // Let long server names wrap at dots, not mid-word.
+  name.append(...entry.host.split(".").flatMap((part, i, parts) =>
+    i < parts.length - 1 ? [`${part}.`, document.createElement("wbr")] : [part]));
+  const kind = document.createElement("span");
+  kind.className = "kind";
+  kind.textContent = `${here(entry) ? "In the item you right-clicked · " : ""}${entry.types.map((t) => typeNames[t] ?? t).join(", ")}`;
+  const count = document.createElement("span");
+  count.className = "count";
+  count.textContent = String(entry.count);
+  count.setAttribute("aria-label", plural(entry.count, "request", "requests"));
+  const button = document.createElement("button");
+  const done = allowed.has(allowFilter(entry.host));
+  button.textContent = done ? "Allowed" : "Allow";
+  button.disabled = done || !ready();
+  button.setAttribute("aria-label", done ? `${entry.host} is allowed on ${hostname}` : `Allow ${entry.host} on ${hostname}`);
+  button.addEventListener("click", () => void allowSource(entry.host));
+  item.toggleAttribute("data-here", here(entry));
+  item.append(name, count, button, kind);
+  return item;
+}
+
+// Live counts re-render these lists several times a second while a page loads; keep focus on the same control.
+function keepFocus(render: () => void): void {
+  const active = document.activeElement;
+  const key = (el: Element) => el.getAttribute("aria-label") ?? (el instanceof HTMLElement ? el.dataset.group : undefined);
+  const focused = active && $("blocked").contains(active) ? key(active) : undefined;
+  render();
+  if (!focused) return;
+  [...$("blocked").querySelectorAll<HTMLElement>("button, summary")].find((el) => key(el) === focused)?.focus();
+}
+
+function renderBreakdown(counts: Record<Group, number>, groups?: SortedBlocks["groups"]): void {
+  const threatsOn = panelSettings?.subscriptions.some((s) => s.id === "threats") ?? false;
+  const allowed = allowedFilters();
+  $("breakdown").replaceChildren(...groupNames.flatMap(([group, label]) => {
+    const count = counts[group];
+    if (group === "unsorted" && !count) return [];
+    const item = document.createElement("li");
+    item.dataset.group = group;
+    const name = document.createElement("span");
+    name.className = "label";
+    name.textContent = label;
+    const value = document.createElement("span");
+    value.className = "n";
+    value.id = `${group}-count`;
+    value.textContent = group === "threats" && !threatsOn && !count ? "Off" : String(count);
+    value.toggleAttribute("data-hit", group === "threats" && count > 0);
+    const hosts = groups?.[group] ?? [];
+    if (!hosts.length) {
+      item.className = "group-row";
+      item.append(name, value);
+      return [item];
+    }
+    const details = document.createElement("details");
+    details.open = openGroups.has(group);
+    details.addEventListener("toggle", () => {
+      if (details.open) openGroups.add(group);
+      else openGroups.delete(group);
+    });
+    const summary = document.createElement("summary");
+    summary.className = "group-row";
+    summary.dataset.group = group;
+    summary.append(name, value);
+    const list = document.createElement("ul");
+    list.className = "sources";
+    list.setAttribute("aria-label", `${label} blocked on ${hostname}`);
+    list.append(...hereFirst(hosts).map((entry) => sourceItem(entry, allowed)));
+    details.append(summary, list);
+    item.append(details);
+    return [item];
+  }));
+}
+
+function renderSourceList(hosts: BlockedHost[]): void {
+  const allowed = allowedFilters();
+  const ordered = hereFirst(hosts);
+  $("sources").replaceChildren(...(showAll ? ordered : ordered.slice(0, 6)).map((entry) => sourceItem(entry, allowed)));
+  $("more-sources").hidden = ordered.length <= 6;
+  $("more-sources").textContent = showAll ? "Show fewer" : `Show all ${ordered.length}`;
+}
+
 function renderBlocks(): void {
   const box = $("blocked");
   const stats = panelSettings?.controls.panelCount ?? true;
   box.hidden = !page || paused || (!stats && !allowRequested);
   if (box.hidden) return;
   $("total").hidden = !stats;
+  $("see-blocked-box").hidden = live;
   if (!live) {
     $("sources-box").hidden = !allowRequested;
-    $("allow-help").textContent = "To see what was blocked and allow it, give StanBlocksAds access to websites in Settings → Protection.";
+    $("allow-help").textContent = "To see what was blocked and allow it, choose Show what was blocked.";
     $("sources").replaceChildren();
     $("more-sources").hidden = true;
     return;
   }
   const total = blocks?.total ?? 0;
   $("total").textContent = total ? `${plural(total, "request", "requests")} blocked on this page` : "Nothing blocked on this page yet";
-  // A split larger than the total is left over from the previous page; a smaller one lags behind.
-  if (breakdownTotal > total) $("breakdown").hidden = true;
-  if (breakdownTotal >= 0 && breakdownTotal !== total) refreshBreakdownSoon();
-  const behind = !$("breakdown").hidden && breakdownTotal < total;
-  $("count-note").textContent = $("breakdown").hidden
-    ? "Blocked downloads only; hidden items are not counted."
-    : [
-      "Blocked downloads only; hidden items are not counted.",
-      behind ? `The split covers ${plural(breakdownTotal, "request", "requests")}; click the shield to update it.` : "",
-      panelSettings?.subscriptions.some((s) => s.id === "threats") ? "A threat match does not mean infection." : "",
-    ].filter(Boolean).join(" ");
-  const hosts = [...(blocks?.hosts ?? [])];
-  const here = (entry: BlockedHost) => allowFrame !== undefined && allowFrame > 0 && entry.frameIds.includes(allowFrame);
-  hosts.sort((a, b) => Number(here(b)) - Number(here(a)));
-  $("sources-box").hidden = !hosts.length && !allowRequested;
+  const sorted = stats && matched ? sortBlocks({ total, sources: blocks?.sources ?? [] }, matched.matches, matched.lists) : undefined;
+  if (sorted?.counts.unsorted) refreshBreakdownSoon();
+  const hosts = blocks?.hosts ?? [];
+  keepFocus(() => {
+    $("breakdown").hidden = !sorted;
+    if (sorted) renderBreakdown(sorted.counts, sorted.groups);
+    renderSourceList(sorted ? [] : hosts);
+  });
+  $("sources-box").hidden = Boolean(sorted) || (!hosts.length && !allowRequested);
   $("allow-help").textContent = hosts.length
     ? "Something missing? Allow its source on this site; the page reloads."
     : "Nothing was blocked on this page, so there is nothing to allow. If an ad space is hidden, turn blocking off for this site.";
-  const allowed = new Set((panelSettings?.customFilters ?? "").split(/\r?\n/));
-  const shown = showAll ? hosts : hosts.slice(0, 6);
-  $("sources").replaceChildren(...shown.map((entry) => {
-    const item = document.createElement("li");
-    const name = document.createElement("span");
-    name.className = "host";
-    // Let long server names wrap at dots, not mid-word.
-    name.append(...entry.host.split(".").flatMap((part, i, parts) =>
-      i < parts.length - 1 ? [`${part}.`, document.createElement("wbr")] : [part]));
-    const kind = document.createElement("span");
-    kind.className = "kind";
-    kind.textContent = `${here(entry) ? "In the item you right-clicked · " : ""}${entry.types.map((t) => typeNames[t] ?? t).join(", ")}`;
-    const count = document.createElement("span");
-    count.className = "count";
-    count.textContent = String(entry.count);
-    count.setAttribute("aria-label", plural(entry.count, "request", "requests"));
-    const button = document.createElement("button");
-    const done = allowed.has(allowFilter(entry.host));
-    button.textContent = done ? "Allowed" : "Allow";
-    button.disabled = done || !ready();
-    button.setAttribute("aria-label", done ? `${entry.host} is allowed on ${hostname}` : `Allow ${entry.host} on ${hostname}`);
-    button.addEventListener("click", () => void allowSource(entry.host));
-    item.toggleAttribute("data-here", here(entry));
-    item.append(name, count, button, kind);
-    return item;
-  }));
-  $("more-sources").hidden = hosts.length <= 6;
-  $("more-sources").textContent = showAll ? "Show fewer" : `Show all ${hosts.length}`;
+  $("count-note").textContent = [
+    sorted && hosts.length ? "Open a type to see its servers. Allow one if something on the page is missing; the page reloads." : "",
+    "Blocked downloads only; hidden items are not counted.",
+    sorted?.counts.unsorted ? "Click the shield to sort new blocks." : "",
+    !sorted && sortRefused && hosts.length ? "Click the shield to sort them into ads and trackers." : "",
+    sorted && panelSettings?.subscriptions.some((s) => s.id === "threats") ? "A threat match does not mean infection." : "",
+  ].filter(Boolean).join(" ");
 }
 $("more-sources").addEventListener("click", () => {
   showAll = !showAll;
   renderBlocks();
+});
+
+$("see-blocked").addEventListener("click", async () => {
+  try {
+    if (!await chrome.permissions.request({ origins: ["http://*/*", "https://*/*"] })) {
+      showStatus("Chrome shows only the counts without access to websites. You can allow it later in Settings → Protection.");
+      return;
+    }
+    showStatus("The page is reloading to list what it blocks.");
+    if (ready()) await chrome.tabs.reload(tabId);
+  } catch (error) {
+    showStatus(error instanceof Error ? error.message : String(error), true);
+  }
 });
 
 async function loadBlocks(): Promise<void> {
@@ -223,15 +304,17 @@ async function loadBlocks(): Promise<void> {
 }
 
 let snapshot = 0;
-// Total of the split currently shown; -1 when Chrome is not sharing matched rules.
-let breakdownTotal = -1;
+// Chrome's matched rules from the last read, used to sort live blocks by type; unset while Chrome does not share them.
+let matched: { matches: chrome.declarativeNetRequest.MatchedRuleInfo[]; lists: ListInfo[] } | undefined;
+// Chrome refused the last read because the shield was not clicked on this page.
+let sortRefused = false;
 let breakdownAt = 0;
 let breakdownTimer: ReturnType<typeof setTimeout> | undefined;
 let breakdownRetries = 0;
 // Chrome allows about 20 reads of matched rules per 10 minutes for the whole extension. While a page
-// is still loading, re-read the split twice; after that a click on the shield updates it.
+// is still loading, re-read them twice; after that a click on the shield sorts new blocks.
 function refreshBreakdownSoon(): void {
-  if (breakdownTimer || breakdownTotal < 0 || breakdownRetries >= 2) return;
+  if (breakdownTimer || !matched || breakdownRetries >= 2) return;
   breakdownRetries++;
   breakdownTimer = setTimeout(() => {
     breakdownTimer = undefined;
@@ -244,7 +327,7 @@ function resetBreakdownRetries(): void {
   breakdownTimer = undefined;
 }
 
-// Chrome only shares the per-list breakdown after a click on the shield (activeTab).
+// Chrome only shares matched rules, and so the split by list, after a click on the shield (activeTab).
 // Without site access this is also the only source of the total.
 async function showBreakdown(): Promise<void> {
   if (!ready() || paused || !panelSettings?.controls.panelCount) return;
@@ -257,30 +340,32 @@ async function showBreakdown(): Promise<void> {
       fetch("report.json").then((response) => response.json()),
     ]);
     if (request !== snapshot || !panelSettings) return;
-    const liveTotal = blocks?.total ?? 0;
-    const count = countBlocks(matches.rulesMatchedInfo, report.lists, live ? liveTotal : undefined);
-    // In live mode the split never covers more requests than the total above it.
-    breakdownTotal = count.total;
-    const threatsOn = panelSettings.subscriptions.some((s) => s.id === "threats");
-    $("ads-count").textContent = String(count.ads);
-    $("trackers-count").textContent = String(count.trackers);
-    $("threats-count").textContent = threatsOn || count.threats ? String(count.threats) : "Off";
-    $("threats-count").toggleAttribute("data-hit", count.threats > 0);
-    $("other-count").textContent = String(count.other);
-    $("breakdown").hidden = breakdownTotal < 0;
-    if (!live) {
-      $("total").textContent = `${plural(count.total, "request", "requests")} blocked on this page`;
-      $("count-note").textContent = `Blocked downloads only; hidden items are not counted. ${threatsOn
-        ? "A threat match does not mean infection." : "Turn on the threat list in Extra filters for threat counts."}`;
-      await chrome.action.setTitle({ tabId: id, title: toolbarTitle(page!, panelSettings, count) }).catch(() => undefined);
+    sortRefused = false;
+    if (live) {
+      matched = { matches: matches.rulesMatchedInfo, lists: report.lists };
+      return renderBlocks();
     }
+    const count = countBlocks(matches.rulesMatchedInfo, report.lists);
+    const threatsOn = panelSettings.subscriptions.some((s) => s.id === "threats");
+    renderBreakdown({ ...count, unsorted: 0 });
+    $("breakdown").hidden = false;
+    $("total").textContent = `${plural(count.total, "request", "requests")} blocked on this page`;
+    $("count-note").textContent = `Blocked downloads only; hidden items are not counted. ${threatsOn
+      ? "A threat match does not mean infection." : "Turn on the threat list in Extra filters for threat counts."}`;
+    await chrome.action.setTitle({ tabId: id, title: toolbarTitle(page!, panelSettings, count) }).catch(() => undefined);
     renderBlocks();
   } catch (error) {
     if (request !== snapshot) return;
-    breakdownTotal = -1;
-    $("breakdown").hidden = true;
-    if (live) return renderBlocks();
     const limited = /quota|MAX_GETMATCHEDRULES/i.test(String(error));
+    // A quota error keeps the last sort; new blocks wait under "Not sorted yet".
+    if (live) {
+      if (!limited) {
+        matched = undefined;
+        sortRefused = true;
+      }
+      return renderBlocks();
+    }
+    $("breakdown").hidden = true;
     $("total").textContent = limited ? "Counts paused for a moment" : "Click the shield to count";
     $("count-note").textContent = limited
       ? "Chrome limits how often counts can be read. They update on the next click of the shield."
@@ -346,8 +431,17 @@ async function showAllow(frameId: number): Promise<void> {
   showAll = false;
   await loadBlocks();
   if (paused) return showStatus("Blocking is already off on this site.");
-  $("sources-box").scrollIntoView({ block: "start" });
-  const first = $("sources").querySelector<HTMLButtonElement>("button:not(:disabled)");
+  // Grouped by type: open the groups holding the right-clicked item's servers, or the first group.
+  const groups = $("breakdown").hidden ? [] : [...$("breakdown").querySelectorAll<HTMLElement>("li[data-group]:has(details)")];
+  if (groups.length) {
+    const withHere = groups.filter((group) => group.querySelector("li[data-here]"));
+    for (const group of withHere.length ? withHere : groups.slice(0, 1)) openGroups.add(group.dataset.group as Group);
+    renderBlocks();
+  }
+  const scope = groups.length ? $("breakdown") : $("sources");
+  const first = scope.querySelector<HTMLButtonElement>("li[data-here] button:not(:disabled)")
+    ?? scope.querySelector<HTMLButtonElement>(groups.length ? "details[open] button:not(:disabled)" : "button:not(:disabled)");
+  (groups.length ? first?.closest("details") ?? $("breakdown") : $("sources-box")).scrollIntoView({ block: "start" });
   first?.focus();
   showStatus(first ? "Choose what to allow on this site. Ads often load from several servers." : $("allow-help").textContent ?? "");
 }
@@ -634,6 +728,8 @@ chrome.tabs.onUpdated.addListener((id, change, tab) => {
     snapshot++;
     resetBreakdownRetries();
   }
+  // A new document gets new matched rules once it loads.
+  if (change.status === "loading") matched = undefined;
   // A different site gets a fresh panel; same-site navigation keeps drafts and counts in place.
   const next = tabChange(change, tab.url, page);
   if (next.action === "reload") return location.reload();

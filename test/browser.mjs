@@ -153,6 +153,13 @@ try {
     assert.ok(custom > 0);
     const title = await waitForTitle(worker, id, `Potential threats: Off · Other: ${custom}\n`);
     assert.match(title, /news\.test\n\d+ requests? blocked at last check/);
+    const panel = await restricted.newPage();
+    await panel.goto(`chrome-extension://${new URL(worker.url()).host}/panel.html?tabId=${id}`);
+    await panel.locator("#breakdown").waitFor();
+    assert.ok(await panel.locator("#see-blocked").isVisible(), "without site access the panel offers to show what was blocked");
+    assert.equal(await panel.locator("#breakdown details").count(), 0, "without addresses no type can be opened");
+    assert.ok(await panel.locator("#sources-box").isHidden());
+    await panel.close();
     await browserSession.detach();
     console.log("PASS unmodified toolbar grant, real side panel, statistics and menu registration");
   } finally {
@@ -197,7 +204,9 @@ try {
     };
     const panelView = () => panelEval(`({ site: document.querySelector("#site").textContent,
       total: document.querySelector("#total").textContent, hidden: document.querySelector("#blocked").hidden,
-      hosts: [...document.querySelectorAll("#sources .host")].map((n) => n.textContent),
+      hosts: [...document.querySelectorAll("#blocked .host")].map((n) => n.textContent),
+      grouped: [...document.querySelectorAll("#breakdown li[data-group]:has(details)")].map((li) => li.dataset.group).join(","),
+      flat: !document.querySelector("#sources-box").hidden, note: document.querySelector("#count-note").textContent,
       switchLabel: document.querySelector("#switch-label").textContent,
       checked: document.querySelector("#site-switch").getAttribute("aria-checked"),
       refresh: Boolean(document.querySelector("#refresh-count")), keep: globalThis.__keep ?? null,
@@ -237,8 +246,10 @@ try {
     const tabTarget = async () => (await browserSession.send("Target.getTargets", { filter: [{ type: "tab" }] }))
       .targetInfos.find((t) => t.url === site.url());
     await browserSession.send("Extensions.triggerAction", { id: extId, targetId: (await tabTarget()).targetId });
-    let view = await waitPanel((v) => v.total === "1 request blocked on this page", "first open");
+    let view = await waitPanel((v) => v.total === "1 request blocked on this page" && v.grouped, "first open");
     assert.deepEqual(view.hosts, ["ads.test"]);
+    // The shield click lets Chrome share matched rules: blocks are grouped by type, without a second flat list.
+    assert.deepEqual([view.grouped, view.flat], ["other", false], "the custom block is grouped under Other blocks");
     assert.equal(view.checked, "true");
     assert.equal(view.refresh, false, "live counts replace the Refresh button");
     assert.match(await waitForTitle(worker, siteTab, "1 request blocked on this page"), /Most from ads\.test \(1\)/);
@@ -256,6 +267,9 @@ try {
     view = await panelView();
     assert.equal(await worker.evaluate(() => globalThis.beaconSeen), "net::ERR_BLOCKED_BY_CLIENT", "the unload beacon was sent and blocked");
     assert.deepEqual([view.total, view.hosts], ["1 request blocked on this page", ["ads.test"]], "the unload beacon is not counted here");
+    // Chrome withholds matched rules after a cross-site navigation: the servers stay listed, ungrouped.
+    assert.deepEqual([view.grouped, view.flat], ["", true]);
+    assert.match(view.note, /Click the shield to sort them into ads and trackers\./);
     await assert.rejects(worker.evaluate((tabId) => chrome.declarativeNetRequest.getMatchedRules({ tabId }), siteTab), /activeTab/,
       "negative control: Chrome withholds matched rules here, so the count must come from the live log");
     await panelEval("globalThis.__keep = 1");
@@ -290,12 +304,12 @@ try {
       const result = await action();
       await load.catch(async (error) => {
         console.log("no reload:", result, JSON.stringify(await panelView()),
-          await panelEval(`[...document.querySelectorAll("#sources button")].map((b) => b.getAttribute("aria-label") + ":" + b.disabled)`));
+          await panelEval(`[...document.querySelectorAll("#blocked button")].map((b) => b.getAttribute("aria-label") + ":" + b.disabled)`));
         throw error;
       });
       await target.waitForFunction(() => document.querySelector("#pixel").complete);
     };
-    await afterLoad(site, () => panelEval(`document.querySelector('#sources button[aria-label="Allow ads.test on othernews.test"]').click(), true`));
+    await afterLoad(site, () => panelEval(`document.querySelector('#blocked button[aria-label="Allow ads.test on othernews.test"]').click(), true`));
     assert.equal(await loaded(site), true, "the allowed source loads on this site");
     await afterLoad(other, () => other.reload());
     assert.equal(await loaded(other), false, "negative control: the allow does not leak to other sites");
@@ -542,6 +556,10 @@ try {
   await secondTab.goto(`${origin}/control`);
   const before = imageRequests;
   assert.ok(before > 0, "control image should be fetched before the test");
+  // Keep the panel's port, so the test can deliver a right-click menu action the way the worker does.
+  await worker.evaluate((id) => chrome.runtime.onConnect.addListener((port) => {
+    if (port.name === `editor:${id}`) globalThis.panelPort = port;
+  }), tabId);
   const panelPage = await context.newPage();
   await panelPage.goto(`chrome-extension://${extensionId}/panel.html?tabId=${tabId}`);
   panelPage.on("dialog", (dialog) => dialog.accept());
@@ -752,16 +770,36 @@ try {
   assert.equal((await countFailure).failure().errorText, "net::ERR_BLOCKED_BY_CLIENT");
   assert.equal(await customHits(), baseline + 1, "Chrome attributed one new block to the selected tab");
   await panelPage.waitForFunction(() => /^\d+ requests? blocked on this page$/.test(document.querySelector("#total").textContent) &&
-    [...document.querySelectorAll("#sources .host")].some((n) => n.textContent === "ads.test"));
+    [...document.querySelectorAll("#blocked .host")].some((n) => n.textContent === "ads.test"));
   assert.ok(await panelPage.locator("#breakdown").isVisible(), await panelPage.innerText("#blocked"));
   const split = await panelPage.evaluate(() => {
-    const n = (id) => Number(document.getElementById(id).textContent) || 0;
-    return { sum: n("ads-count") + n("trackers-count") + n("threats-count") + n("other-count"),
-      total: Number(document.getElementById("total").textContent.match(/^\d+/)[0]),
-      note: document.getElementById("count-note").textContent };
+    const n = (id) => Number(document.getElementById(id)?.textContent) || 0;
+    return { sum: n("ads-count") + n("trackers-count") + n("threats-count") + n("other-count") + n("unsorted-count"),
+      total: Number(document.getElementById("total").textContent.match(/^\d+/)[0]) };
   });
-  assert.ok(split.sum === split.total || (split.sum < split.total &&
-    split.note.includes(`The split covers ${split.sum} request`)), `split must match the live total: ${JSON.stringify(split)}`);
+  assert.equal(split.sum, split.total, `the groups add up to the live total: ${JSON.stringify(split)}`);
+  assert.ok(await panelPage.locator("#sources-box").isHidden(), "grouped servers replace the flat list");
+  const group = await panelPage.evaluate(() => [...document.querySelectorAll("#breakdown li[data-group]")]
+    .find((li) => [...li.querySelectorAll(".host")].some((n) => n.textContent === "ads.test"))?.dataset.group);
+  assert.ok(group, "ads.test is listed under a type");
+  const allowInGroup = panelPage.locator(`#breakdown li[data-group="${group}"]`).getByRole("button", { name: "Allow ads.test on news.test" });
+  assert.ok(await allowInGroup.isHidden(), "groups start closed");
+  await panelPage.locator(`#breakdown summary[data-group="${group}"]`).focus();
+  await panelPage.keyboard.press("Enter");
+  await allowInGroup.waitFor();
+  const inGroup = await panelPage.evaluate((g) => {
+    const li = document.querySelector(`#breakdown li[data-group="${g}"]`);
+    return { row: Number(li.querySelector(".n").textContent),
+      items: [...li.querySelectorAll(".sources .count")].reduce((sum, n) => sum + Number(n.textContent), 0) };
+  }, group);
+  assert.equal(inGroup.items, inGroup.row, "a type's servers add up to its count");
+  // Right-click "Allow this ad" on the page: the panel opens a type again and focuses its first Allow button.
+  await panelPage.locator(`#breakdown summary[data-group="${group}"]`).click();
+  assert.ok(await allowInGroup.isHidden());
+  await worker.evaluate(() => globalThis.panelPort.postMessage({ type: "ALLOW_CONTEXT", frameId: 0 }));
+  await panelPage.waitForFunction(() => document.activeElement?.getAttribute("aria-label")?.startsWith("Allow "));
+  assert.ok(await allowInGroup.isVisible(), "the type holding the blocked server opens");
+  assert.match(await panelPage.textContent("#status"), /^Choose what to allow on this site\./);
   const tooltip = await waitForTitle(worker, tabId, "Most from ads.test");
   assert.match(tooltip, /news\.test\n\d+ requests? blocked on this page\nMost from ads\.test \(\d+\)/);
   const other = await context.newPage();

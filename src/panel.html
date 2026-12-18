@@ -13,17 +13,16 @@
 <main>
   <section id="blocked" hidden>
     <strong id="total" role="status">Counting…</strong>
-    <dl id="breakdown" hidden>
-      <dt>Ads</dt><dd id="ads-count"></dd>
-      <dt>Trackers</dt><dd id="trackers-count"></dd>
-      <dt>Potential threats</dt><dd id="threats-count"></dd>
-      <dt>Other blocks</dt><dd id="other-count"></dd>
-    </dl>
+    <ul id="breakdown" aria-label="Blocked on this page by type" hidden></ul>
     <p id="count-note" class="hint"></p>
+    <div id="see-blocked-box" hidden>
+      <button class="quiet" id="see-blocked" aria-describedby="see-blocked-note">Show what was blocked</button>
+      <p id="see-blocked-note" class="hint">Lists each blocked server with an Allow button. Chrome asks you to let StanBlocksAds access websites, then the page reloads.</p>
+    </div>
     <div id="sources-box" hidden>
       <h2 id="sources-title">Blocked sources</h2>
       <p id="allow-help" class="hint">Something missing? Allow its source on this site; the page reloads.</p>
-      <ul id="sources" aria-labelledby="sources-title"></ul>
+      <ul id="sources" class="sources" aria-labelledby="sources-title"></ul>
       <button class="quiet" id="more-sources" hidden>Show all</button>
     </div>
   </section>

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { convertFilters, cosmeticsForHost, networkPath, packNetworkRules } from "../../src/shared/filters.js";
 import { compileList } from "../../src/background/subscriptions.js";
 import { subscriptionURL } from "../../src/shared/sources.js";
-import { countBlocks, numberRules } from "../../src/shared/stats.js";
+import { countBlocks, numberRules, recordBlock, sortBlocks, type BlockLog } from "../../src/shared/stats.js";
 
 describe("filter conversion", () => {
   it("counts repeated blocks by source and never counts an allow, pause or missing rule as a threat", () => {
@@ -16,15 +16,35 @@ describe("filter conversion", () => {
       hit(other.id), hit(tracker.id), hit(10, "missing")], [{ id: "ads", networkBuilt: 2, nonBlockIds: [2] }]))
       .toEqual({ total: 5, ads: 1, trackers: 1, threats: 2, other: 1 });
   });
-  it("splits only the latest blocks so the split adds up to the live total of the current page", () => {
+  it("sorts each blocked request into the list whose rule blocked it, by the time of the block", () => {
     const at = (rulesetId: string, timeStamp: number) => ({ rule: { ruleId: 1, rulesetId }, tabId: 9, timeStamp });
     const lists = [{ id: "ads", networkBuilt: 5, nonBlockIds: [] }, { id: "trackers", networkBuilt: 5, nonBlockIds: [] }];
-    // The previous page's unload beacons (trackers at 1 and 2) come first; this page blocked one ad and one tracker.
-    const matches = [at("trackers", 4), at("trackers", 1), at("ads", 3), at("trackers", 2), at("missing", 5)];
-    expect(countBlocks(matches, lists, 2)).toEqual({ total: 2, ads: 1, trackers: 1, threats: 0, other: 0 });
-    expect(countBlocks(matches, lists, 0).total).toBe(0);
-    expect(countBlocks(matches, lists, 9).total).toBe(4);
-    expect(countBlocks(matches, lists).total).toBe(4);
+    const log = { total: 0, sources: {} as BlockLog["sources"] };
+    // Two blocks in the same millisecond, an ad and a tracker: the closest match wins, not the first.
+    recordBlock(log, "https://ads.test/banner.png", "image", 0, 1000.2);
+    recordBlock(log, "https://pixel.test/p.gif", "image", 0, 1000.5);
+    recordBlock(log, "https://ads.test/frame.html", "sub_frame", 4, 1500);
+    recordBlock(log, "https://late.test/x.js", "script", 0, 2000);
+    // The previous page's unload beacon (a tracker at 900) has no request on this page.
+    const matches = [at("trackers", 900), at("trackers", 1000.6), at("ads", 1000.3), at("ads", 1500.1), at("missing", 1700)];
+    const sorted = sortBlocks({ total: log.total, sources: Object.values(log.sources) }, matches, lists);
+    expect(sorted.counts).toEqual({ ads: 2, trackers: 1, threats: 0, other: 0, unsorted: 1 });
+    expect(sorted.groups.ads).toEqual([{ host: "ads.test", count: 2, types: ["image", "sub_frame"], frameIds: [0, 4] }]);
+    expect(sorted.groups.trackers.map((h) => h.host)).toEqual(["pixel.test"]);
+    // Blocked after Chrome's last report: known by server, not yet by list.
+    expect(sorted.groups.unsorted.map((h) => h.host)).toEqual(["late.test"]);
+    // Negative control: a match too far from any request is never paired.
+    expect(sortBlocks({ total: 1, sources: [{ host: "a.test", type: "image", frameId: 0, count: 1, times: [100] }] },
+      [at("ads", 200)], lists).counts).toEqual({ ads: 0, trackers: 0, threats: 0, other: 0, unsorted: 1 });
+  });
+  it("keeps every blocked server reachable when times were not kept", () => {
+    const log = { total: 0, sources: {} as BlockLog["sources"] };
+    recordBlock(log, "https://old.test/a.js", "script", 0);
+    for (let i = 0; i < 205; i++) recordBlock(log, "https://busy.test/p.gif", "image", 0, i);
+    expect(Object.values(log.sources).find((s) => s.host === "busy.test")?.times).toHaveLength(200);
+    const sorted = sortBlocks({ total: log.total, sources: Object.values(log.sources) }, [], []);
+    expect(sorted.counts.unsorted).toBe(206);
+    expect(sorted.groups.unsorted.map((h) => [h.host, h.count])).toEqual([["busy.test", 205], ["old.test", 1]]);
   });
   it("preserves URL protocols and compound attribute selectors and anchors document exceptions", () => {
     const rule = 'DIV[id="block1"][class="one two"]';

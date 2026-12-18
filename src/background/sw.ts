@@ -405,7 +405,7 @@ chrome.webRequest.onErrorOccurred.addListener((details) => {
   const lifecycle = (details as { documentLifecycle?: string }).documentLifecycle;
   if (lifecycle && lifecycle !== "active") return;
   void blockLog(details.tabId).then((log) => {
-    recordBlock(log, details.url, details.type, details.frameId);
+    recordBlock(log, details.url, details.type, details.frameId, details.timeStamp);
     scheduleFlush(details.tabId);
   });
 }, { urls: ["<all_urls>"] });

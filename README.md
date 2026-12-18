@@ -23,7 +23,7 @@ loaded unpacked. It does not use telemetry, remote code, or account sync.
 Use the extension only on devices and browsers where its installation is
 permitted. To update, run `npm run build` again and press **Reload** on the
 extension. The build needs an internet connection. `npm run package` creates
-`StanBlocksAds-1.3.1.zip` from the last public-list build. Extract it before
+`StanBlocksAds-1.4.0.zip` from the last public-list build. Extract it before
 loading on a second permitted computer. Keep the previous directory for
 rollback: replace the files in place and reload. Device settings stay local.
 
@@ -81,17 +81,21 @@ rollback: replace the files in place and reload. Device settings stay local.
 - The blue shield shows Chrome's native per-tab action count. Click it for the
   page controls. The open panel follows the tab to each new site. With site
   access, the panel and the shield's tooltip count blocked requests live for
-  the current page, also after navigating, and list the servers they came
-  from, each with **Allow** (adds `@@||server^$top=site` to My rules, reloads,
-  Undo available). Without site access, Chrome shares counts only after a
-  click on the shield. The breakdown by list (ads, trackers, potential
-  threats, other) appears when Chrome shares matched rules, after a click on
-  the shield. With live counts it never covers more requests than the total.
-  While a page is still loading it is re-read twice; if it still lags, the
-  panel says how many requests it covers and a click on the shield updates
-  it, because Chrome limits these reads. Counts exclude allows and hidden
-  elements and count repeated requests, not unique domains. No feedback
-  permission is used.
+  the current page, also after navigating. The count is split by list (ads,
+  trackers, potential threats, other) once Chrome shares its matched rules,
+  after a click on the shield. Open a type to see the servers it blocked,
+  each with its count, what was blocked (scripts, images, ...) and **Allow**
+  (adds `@@||server^$top=site` to My rules, reloads, Undo available). Each
+  blocked request is sorted by pairing the time Chrome matched a rule with
+  the time the request was blocked; requests blocked after Chrome's last
+  report wait under **Not sorted yet**, so the types always add up to the
+  total. The panel re-reads twice while a page loads; after that a click on
+  the shield sorts new blocks, because Chrome limits these reads. Before a
+  click on the shield, the servers are listed without types. Without site
+  access, Chrome shares only counts, after a click on the shield, and
+  **Show what was blocked** asks Chrome for access and reloads the page.
+  Counts exclude allows and hidden elements and count repeated requests, not
+  unique domains. No feedback permission is used.
   The optional HaGeZi TIF Mini list flags requests to listed domains. A hit
   is not proof of an infection, and no hits does not establish that a site
   is safe. This does not scan files or block top-level navigation.
