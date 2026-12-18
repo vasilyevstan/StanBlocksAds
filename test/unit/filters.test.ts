@@ -37,14 +37,23 @@ describe("filter conversion", () => {
     expect(sortBlocks({ total: 1, sources: [{ host: "a.test", type: "image", frameId: 0, count: 1, times: [100] }] },
       [at("ads", 200)], lists).counts).toEqual({ ads: 0, trackers: 0, threats: 0, other: 0, unsorted: 1 });
   });
-  it("keeps every blocked server reachable when times were not kept", () => {
-    const log = { total: 0, sources: {} as BlockLog["sources"] };
+  it("keeps sorting new blocks on a long-lived page and asks for a shield click only when it helps", () => {
+    const at = (timeStamp: number) => ({ rule: { ruleId: 1, rulesetId: "ads" }, tabId: 9, timeStamp });
+    const lists = [{ id: "ads", networkBuilt: 5, nonBlockIds: [] }];
+    const log: BlockLog = { total: 0, sources: {} };
     recordBlock(log, "https://old.test/a.js", "script", 0);
-    for (let i = 0; i < 205; i++) recordBlock(log, "https://busy.test/p.gif", "image", 0, i);
-    expect(Object.values(log.sources).find((s) => s.host === "busy.test")?.times).toHaveLength(200);
-    const sorted = sortBlocks({ total: log.total, sources: Object.values(log.sources) }, [], []);
-    expect(sorted.counts.unsorted).toBe(206);
-    expect(sorted.groups.unsorted.map((h) => [h.host, h.count])).toEqual([["busy.test", 205], ["old.test", 1]]);
+    // Only the newest three times are kept, across sources.
+    for (let i = 0; i < 4; i++) recordBlock(log, "https://busy.test/p.gif", "image", 0, 100 * i, 300, 3);
+    recordBlock(log, "https://new.test/n.js", "script", 0, 400, 300, 3);
+    expect(Object.values(log.sources).map((s) => [s.host, s.count, s.times ?? []]))
+      .toEqual([["old.test", 1, []], ["busy.test", 4, [200, 300]], ["new.test", 1, [400]]]);
+    const sources = Object.values(log.sources);
+    // The newest blocks still pair with Chrome's matches.
+    const sorted = sortBlocks({ total: log.total, sources }, [at(300), at(400)], lists);
+    expect([sorted.counts.ads, sorted.counts.unsorted, sorted.waiting]).toEqual([2, 4, 1]);
+    // Blocks without a kept time stay listed but never ask for a shield click that cannot sort them.
+    expect(sortBlocks({ total: log.total, sources }, [at(200), at(300), at(400)], lists).waiting).toBe(0);
+    expect(sorted.groups.unsorted.map((h) => [h.host, h.count])).toEqual([["busy.test", 3], ["old.test", 1]]);
   });
   it("preserves URL protocols and compound attribute selectors and anchors document exceptions", () => {
     const rule = 'DIV[id="block1"][class="one two"]';

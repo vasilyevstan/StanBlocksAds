@@ -39,11 +39,13 @@ export function countBlocks(matches: chrome.declarativeNetRequest.MatchedRuleInf
 
 // `times` holds when each request was blocked, so it can be paired with the rule that blocked it.
 export type BlockedSource = { host: string; type: string; frameId: number; count: number; times?: number[] };
-export type BlockLog = { total: number; sources: Record<string, BlockedSource> };
+// `timed` counts the times kept across all sources.
+export type BlockLog = { total: number; sources: Record<string, BlockedSource>; timed?: number };
 export type BlockedHost = { host: string; count: number; types: string[]; frameIds: number[] };
 
 // Keep only what the panel shows: host, resource type and frame, never paths or query strings.
-export function recordBlock(log: BlockLog, url: string, type: string, frameId: number, at?: number, cap = 300): void {
+// Keeps the newest `timeCap` block times, so a long-lived page keeps sorting its new blocks.
+export function recordBlock(log: BlockLog, url: string, type: string, frameId: number, at?: number, cap = 300, timeCap = 2000): void {
   let host: string;
   try { host = new URL(url).hostname; } catch { return; }
   if (!host) return;
@@ -52,7 +54,16 @@ export function recordBlock(log: BlockLog, url: string, type: string, frameId: n
   let source = log.sources[key];
   if (source) source.count++;
   else if (Object.keys(log.sources).length < cap) source = log.sources[key] = { host, type, frameId, count: 1 };
-  if (source && at !== undefined && (source.times ??= []).length < 200) source.times.push(at);
+  if (!source || at === undefined) return;
+  (source.times ??= []).push(at);
+  log.timed = (log.timed ?? 0) + 1;
+  if (log.timed <= timeCap) return;
+  let oldest: number[] | undefined;
+  for (const { times } of Object.values(log.sources)) {
+    if (times?.length && (!oldest || times[0] < oldest[0])) oldest = times;
+  }
+  oldest?.shift();
+  log.timed--;
 }
 
 function addHost(hosts: Map<string, BlockedHost>, { host, type, frameId }: BlockedSource, count: number): void {
@@ -72,7 +83,8 @@ export function blockedHosts(log: BlockLog): BlockedHost[] {
 }
 
 export type Group = Category | "unsorted";
-export type SortedBlocks = { counts: Record<Group, number>; groups: Record<Group, BlockedHost[]> };
+// `waiting` counts the unsorted requests a later read of matched rules can still sort.
+export type SortedBlocks = { counts: Record<Group, number>; groups: Record<Group, BlockedHost[]>; waiting: number };
 
 // Chrome says which rule (and so which list) blocked a request, but not its address; the live log has
 // the address but not the rule. Both record the time of the block, a fraction of a millisecond apart,
@@ -117,5 +129,5 @@ export function sortBlocks(log: { total: number; sources: BlockedSource[] }, mat
   }
   counts.unsorted = Math.max(0, log.total - counts.ads - counts.trackers - counts.threats - counts.other);
   const groups = Object.fromEntries(names.map((name) => [name, byCount(hosts[name])])) as Record<Group, BlockedHost[]>;
-  return { counts, groups };
+  return { counts, groups, waiting: requests.length - taken.size };
 }

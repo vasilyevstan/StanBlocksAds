@@ -181,14 +181,17 @@ function sourceItem(entry: BlockedHost, allowed: Set<string>): HTMLLIElement {
   return item;
 }
 
-// Live counts re-render these lists several times a second while a page loads; keep focus on the same control.
+// Live counts re-render these lists several times a second while a page loads; keep focus on the same
+// control in the same group (a server can be listed under two types).
 function keepFocus(render: () => void): void {
   const active = document.activeElement;
-  const key = (el: Element) => el.getAttribute("aria-label") ?? (el instanceof HTMLElement ? el.dataset.group : undefined);
+  const key = (el: Element) =>
+    `${el.closest<HTMLElement>("[data-group]")?.dataset.group ?? ""}|${el.tagName}|${el.getAttribute("aria-label") ?? ""}`;
   const focused = active && $("blocked").contains(active) ? key(active) : undefined;
   render();
-  if (!focused) return;
-  [...$("blocked").querySelectorAll<HTMLElement>("button, summary")].find((el) => key(el) === focused)?.focus();
+  if (!focused || active?.isConnected) return;
+  [...$("blocked").querySelectorAll<HTMLElement>("button, summary")]
+    .find((el) => key(el) === focused && el.checkVisibility())?.focus();
 }
 
 function renderBreakdown(counts: Record<Group, number>, groups?: SortedBlocks["groups"]): void {
@@ -258,7 +261,7 @@ function renderBlocks(): void {
   const total = blocks?.total ?? 0;
   $("total").textContent = total ? `${plural(total, "request", "requests")} blocked on this page` : "Nothing blocked on this page yet";
   const sorted = stats && matched ? sortBlocks({ total, sources: blocks?.sources ?? [] }, matched.matches, matched.lists) : undefined;
-  if (sorted?.counts.unsorted) refreshBreakdownSoon();
+  if (sorted?.waiting) refreshBreakdownSoon();
   const hosts = blocks?.hosts ?? [];
   keepFocus(() => {
     $("breakdown").hidden = !sorted;
@@ -272,7 +275,7 @@ function renderBlocks(): void {
   $("count-note").textContent = [
     sorted && hosts.length ? "Open a type to see its servers. Allow one if something on the page is missing; the page reloads." : "",
     "Blocked downloads only; hidden items are not counted.",
-    sorted?.counts.unsorted ? "Click the shield to sort new blocks." : "",
+    sorted?.waiting ? "Click the shield to sort new blocks." : "",
     !sorted && sortRefused && hosts.length ? "Click the shield to sort them into ads and trackers." : "",
     sorted && panelSettings?.subscriptions.some((s) => s.id === "threats") ? "A threat match does not mean infection." : "",
   ].filter(Boolean).join(" ");
