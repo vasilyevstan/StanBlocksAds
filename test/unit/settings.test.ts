@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS, getSettings, pausedEntry, protection, siteExcluded } from "../../src/shared/settings.js";
 import { blockedHosts, recordBlock, type BlockLog } from "../../src/shared/stats.js";
 import { blockedWhat, compactTrackerDb, describeHost } from "../../src/shared/entities.js";
-import { addLine, blockingRule, hostFromInput, insertLine, readRules, removeLine } from "../../src/shared/my-rules.js";
+import { addLine, blockingRule, hideSources, hostFromInput, insertLine, readRules, removeLine } from "../../src/shared/my-rules.js";
 import { convertFilters } from "../../src/shared/filters.js";
 import { toolbarTitle } from "../../src/shared/toolbar.js";
 import { youtubeEnabled } from "../../src/shared/youtube.js";
@@ -51,7 +51,7 @@ describe("live block log", () => {
     ]);
   });
 
-  it("keeps a few distinct, shortened paths per source and per server, even after block times stop", () => {
+  it("keeps a few distinct, shortened paths per server across its sources, even after block times stop", () => {
     const log: BlockLog = { total: 0, sources: {} };
     const long = `/${"x".repeat(200)}`;
     for (const path of ["/", "/a.js", "/a.js", long, "/c.js", "/d.js"]) recordBlock(log, `https://cdn.example${path}`, "script", 0, 1, 300, 0, 3);
@@ -59,9 +59,13 @@ describe("live block log", () => {
     expect(source.times).toBeUndefined();
     expect(source.paths).toEqual(["/a.js", `${long.slice(0, 119)}…`, "/c.js"]);
     expect(source.morePaths).toBe(true);
+    recordBlock(log, "https://cdn.example/e.gif", "image", 7, undefined, 300, 3000, 3);
+    expect(log.sources["cdn.example image 7"].paths).toBeUndefined();
+    expect(log.sources["cdn.example image 7"].morePaths).toBe(true);
     for (let i = 0; i < 9; i++) recordBlock(log, `https://cdn.example/${i}.gif`, "image", 0, undefined, 300, 3000, 9);
+    expect(Object.values(log.sources).flatMap((s) => s.paths ?? [])).toHaveLength(9);
     const [server] = blockedHosts(log);
-    expect(server.paths).toEqual(["/a.js", `${long.slice(0, 119)}…`, "/c.js", ...[0, 1, 2, 3, 4, 5, 6].map((i) => `/${i}.gif`)]);
+    expect(server.paths).toEqual(["/a.js", `${long.slice(0, 119)}…`, "/c.js", ...[0, 1, 2, 3, 4, 5].map((i) => `/${i}.gif`)]);
     expect(server.morePaths).toBe(true);
     const few: BlockLog = { total: 0, sources: {} };
     recordBlock(few, "https://cdn.example/a.js", "script", 0);
@@ -177,6 +181,13 @@ describe("my rules in plain words", () => {
     expect(insertLine("a", "b", 9)).toBe("a\nb");
     expect(insertLine("a\nb", "b", 0)).toBe("a\nb");
     expect(insertLine("", "b", 0)).toBe("b");
+  });
+
+  it("finds the rule lines behind your own hide however they are written, and keeps lines for other sites", () => {
+    const text = "||ads.test^\nExample.com##.x\nexample.com##.y\na.com,example.com##.x\nexample.com#@#.x\n##.x";
+    expect(hideSources(text, "www.example.com", ".x")).toEqual({ lines: ["Example.com##.x"], shared: true });
+    expect(hideSources("Example.com##.x", "www.example.com", ".x")).toEqual({ lines: ["Example.com##.x"], shared: false });
+    expect(hideSources(text, "other.test", ".x")).toEqual({ lines: [], shared: false });
   });
 
   it("accepts an address the way people type it and explains a mistake without code words", () => {

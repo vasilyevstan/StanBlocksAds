@@ -2,7 +2,7 @@ import { convertFilters, networkPath, networkPathHelp } from "../shared/filters.
 import { domainMatches, getSettings, pausedEntry, saveSettings, siteExcluded, type Settings } from "../shared/settings.js";
 import { countBlocks, sortBlocks, type BlockedHost, type BlockedSource, type Group, type HiddenSection, type ListInfo, type SortedBlocks } from "../shared/stats.js";
 import { blockedWhat, categoryPhrases, describeHost, oftenNeeded, type Entities, type HostInfo } from "../shared/entities.js";
-import { addLine, readRules, removeLine, type RuleItem } from "../shared/my-rules.js";
+import { addLine, hideSources, insertLine, lineIndex, readRules, removeLine, type RuleItem } from "../shared/my-rules.js";
 import { toolbarTitle } from "../shared/toolbar.js";
 import { tabChange } from "./tab-change.js";
 import { validUserSelector } from "./selectors.js";
@@ -526,11 +526,16 @@ async function allowSource(host: string): Promise<void> {
   }
 }
 
-// What the user allowed here stays listed, so it can be blocked again from the panel.
+// What the user allowed here stays listed, so it can be blocked again from the panel. Rebuilt only
+// when it changes, so live count updates don't take focus from its buttons.
+let allowedShown = "";
 function renderAllowed(): void {
   const items = readRules(panelSettings?.customFilters ?? "").filter((item): item is RuleItem & { kind: "allow" } =>
     item.kind === "allow" && (!item.site || domainMatches(hostname, item.site)));
   $("allowed-box").hidden = !page || paused || !items.length;
+  const shown = JSON.stringify([hostname, Boolean(names), ready(), items.map((item) => item.line)]);
+  if (shown === allowedShown) return;
+  allowedShown = shown;
   $("allowed-here").replaceChildren(...items.map((item) => {
     const info = names ? describeHost(names, item.host) : undefined;
     const row = document.createElement("li");
@@ -663,16 +668,25 @@ async function showAgain(section: HiddenSection) {
   let next: Settings;
   let undo: () => Promise<void>;
   if (section.mine) {
-    // The user's own hide: remove it, whether it was picked here or written as a rule.
+    // The user's own hide: remove it, whether it was picked here or written as a rule. A rule line that
+    // also hides it on other sites stays, and a site#@#selector line shows it here.
     const picked = current.customCosmetic.filter(own);
     const imported = current.importedCosmetic.filter(own);
-    const lines = imported.map((rule) => `${rule.hostname}##${rule.selector}`);
+    const { lines, shared } = hideSources(current.customFilters, hostname, section.selector);
+    const at = lines.map((line) => lineIndex(current.customFilters, line));
+    const exception = shared ? `${hostname}#@#${section.selector}` : undefined;
+    if (exception && convertFilters(exception).lineErrors.length) throw new Error("This section can’t be shown again from here. Remove its rule in Settings → My rules.");
+    const filters = lines.reduce(removeLine, current.customFilters);
     next = { ...current, customCosmetic: current.customCosmetic.filter((r) => !own(r)),
-      importedCosmetic: current.importedCosmetic.filter((r) => !own(r)), customFilters: lines.reduce(removeLine, current.customFilters) };
+      importedCosmetic: shared ? current.importedCosmetic : current.importedCosmetic.filter((r) => !own(r)),
+      customFilters: exception ? addLine(filters, exception) : filters };
     undo = async () => {
       const latest = await getSettings();
-      await saveSettings({ ...latest, customCosmetic: [...latest.customCosmetic, ...picked],
-        importedCosmetic: [...latest.importedCosmetic, ...imported], customFilters: lines.reduce(addLine, latest.customFilters) });
+      const restored = lines.reduce((text, line, i) => insertLine(text, line, at[i]),
+        exception ? removeLine(latest.customFilters, exception) : latest.customFilters);
+      const missing = (list: typeof imported, rule: (typeof imported)[number]) => !list.some((r) => r.hostname === rule.hostname && r.selector === rule.selector);
+      await saveSettings({ ...latest, customCosmetic: [...latest.customCosmetic, ...picked.filter((r) => missing(latest.customCosmetic, r))],
+        importedCosmetic: [...latest.importedCosmetic, ...imported.filter((r) => missing(latest.importedCosmetic, r))], customFilters: restored });
     };
   } else {
     // A list's hide: a site#@#selector rule keeps it visible on this site and shows in My rules.

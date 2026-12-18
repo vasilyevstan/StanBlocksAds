@@ -1,7 +1,8 @@
 // My rules in plain words: reads the user's own rule text into items a person can recognise and
 // remove one at a time, and turns a typed address into a rule. The text stays the single source of
 // truth; Advanced mode shows and edits it directly.
-import { domain, type NetworkRule } from "./filters.js";
+import { convertFilters, domain, type NetworkRule } from "./filters.js";
+import { domainMatches } from "./settings.js";
 
 export type RuleItem =
   | { kind: "off"; site: string; line: string }
@@ -82,6 +83,22 @@ export function insertLine(text: string, line: string, at: number): string {
   return lines.join("\n");
 }
 export const lineIndex = (text: string, line: string) => text.split(/\r?\n/).findIndex((entry) => entry.trim() === line);
+
+// The rule lines that hide `selector` on `site` (or its parent domain) and nowhere else, however they
+// are written, and whether other lines still hide it there, such as one line naming several sites.
+export function hideSources(text: string, site: string, selector: string): { lines: string[]; shared: boolean } {
+  const found: string[] = [];
+  let shared = false;
+  for (const line of text.split(/\r?\n/).map((entry) => entry.trim())) {
+    if (!line.includes("##")) continue;
+    const rules = convertFilters(line).cosmetic;
+    const hides = (r: (typeof rules)[number]) => !r.exception && r.selector === selector;
+    if (!rules.some((r) => hides(r) && r.include.some((host) => domainMatches(site, host)))) continue;
+    if (rules.every((r) => hides(r) && r.include.every((host) => domainMatches(site, host)))) found.push(line);
+    else shared = true;
+  }
+  return { lines: found, shared };
+}
 
 // "popads.net", "www.popads.net/x" or "https://popads.net/x?y" all name the server popads.net or www.popads.net.
 export function hostFromInput(input: string): string {

@@ -383,6 +383,12 @@ try {
     assert.deepEqual(await panelEval(`({ text: document.querySelector("#allowed-here").textContent,
       hidden: document.querySelector("#allowed-box").hidden, focus: document.activeElement?.id })`),
     { text: "ads.test · Example Ad ServerBlock again", hidden: false, focus: "undo" });
+    // Live count updates leave keyboard focus on Block again.
+    await panelEval(`document.querySelector("#allowed-here button").focus()`);
+    const countBefore = (await panelView()).total;
+    await site.evaluate((port) => document.body.append(Object.assign(new Image(), { src: `http://beacon.test:${port}/focus.png` })), address.port);
+    await waitPanel((v) => v.total !== countBefore, "count after another block");
+    assert.equal(await panelEval(`document.activeElement?.getAttribute("aria-label")`), "Block ads.test again on othernews.test");
     await afterLoad(site, () => panelEval(`document.querySelector('#allowed-here button[aria-label="Block ads.test again on othernews.test"]').click(), true`));
     assert.equal(await loaded(site), false, "Block again blocks the source again");
     await waitPanel((v) => v.status.startsWith("ads.test is blocked again."), "block again");
@@ -474,6 +480,27 @@ try {
     assert.deepEqual(await shownRule(), []);
     await site.reload();
     await site.waitForFunction(() => getComputedStyle(document.querySelector(".ad-slot")).display === "none");
+    // Your own hide typed in another case: Show again removes that line, Hide again puts it back in place.
+    const typed = "||ads.test^$image\nOtherNews.test##.sba-e2e-target\n||beacon.test^";
+    const ownRules = () => setup.evaluate(async () => {
+      const { settings } = await chrome.storage.local.get("settings");
+      return [settings.customFilters, settings.importedCosmetic.map((r) => `${r.hostname}##${r.selector}`)];
+    });
+    await setup.evaluate(async (customFilters) => {
+      const { settings } = await chrome.runtime.sendMessage({ type: "GET_STATE" });
+      const response = await chrome.runtime.sendMessage({ type: "SAVE_SETTINGS", settings: { ...settings, customFilters,
+        importedCosmetic: [{ hostname: "othernews.test", selector: ".sba-e2e-target" }] } });
+      if (!response?.ok) throw new Error(response?.error);
+    }, typed);
+    await site.reload();
+    await site.locator(".sba-e2e-target").waitFor({ state: "hidden" });
+    await waitRows((rows) => rows.some((r) => r.startsWith("Section: “Promoted item”Hidden by you")), "typed hide listed");
+    await press("Show again: Section: “Promoted item”");
+    await site.locator(".sba-e2e-target").waitFor({ state: "visible" });
+    assert.deepEqual(await ownRules(), ["||ads.test^$image\n||beacon.test^", []]);
+    await press("Hide again: Section: “Promoted item”");
+    await site.locator(".sba-e2e-target").waitFor({ state: "hidden" });
+    assert.deepEqual(await ownRules(), [typed, ["othernews.test##.sba-e2e-target"]]);
     await browserSession.detach();
     console.log("PASS real side panel with site access: live counts after navigation and worker restart, server details, allow, allowed list and Block again, site switch, Settings sync, resume and undo, hidden sections peek/show/hide, tab guard");
   } finally {
@@ -551,6 +578,14 @@ try {
   await extensionPage.locator("#tools[open]").waitFor();
   assert.equal(await extensionPage.isChecked('#mode input[value="advanced"]'), true);
   await extensionPage.waitForFunction(async () => (await chrome.storage.local.get("settings")).settings.mode === "advanced");
+  // A quick switch back, before the first save finishes, is the mode shown and kept.
+  await extensionPage.evaluate(() => {
+    document.querySelector('#mode input[value="simple"]').click();
+    document.querySelector('#mode input[value="advanced"]').click();
+  });
+  await delay(1000);
+  assert.deepEqual(await extensionPage.evaluate(async () => [document.body.dataset.mode,
+    (await chrome.storage.local.get("settings")).settings.mode]), ["advanced", "advanced"]);
 
   // Strict removes tracking codes from opened pages and blocks third-party pings. Negative controls:
   // other parameters stay, first-party pings and other request types still arrive.
@@ -578,6 +613,12 @@ try {
   await extensionPage.uncheck("#distractions");
   await saveOptions();
   await extensionPage.waitForFunction(async () => !(await chrome.declarativeNetRequest.getEnabledRulesets()).includes("notifications"));
+  // The bundled list follows the switch and has no Turn off button of its own.
+  const noticeList = () => extensionPage.evaluate(() => ({
+    row: [...document.querySelectorAll("#active-lists .row")].map((row) => row.textContent).find((text) => text.startsWith("Fanboy’s Notifications")),
+    extra: document.querySelector("#extra-lists").textContent.includes("Notifications") }));
+  assert.match((await noticeList()).row, /^Fanboy’s NotificationsOff · /);
+  assert.equal((await noticeList()).extra, false);
   const noticeLoaded = notices.waitForEvent("requestfinished", (r) => r.url().endsWith("/notice.png"));
   await notices.reload();
   await noticeLoaded;
@@ -586,6 +627,7 @@ try {
   await extensionPage.check("#distractions");
   await saveOptions();
   await extensionPage.waitForFunction(async () => (await chrome.declarativeNetRequest.getEnabledRulesets()).includes("notifications"));
+  assert.match((await noticeList()).row, /^Fanboy’s NotificationsOn · /);
   await notices.close();
   await page.goto(origin);
   await extensionPage.waitForFunction(async () => {
@@ -705,11 +747,11 @@ try {
   await extensionPage.click("#save-rules");
   await extensionPage.waitForFunction(() => document.querySelector("#rule-status").textContent.startsWith("Saved 0 rules."));
   // Settings follows rules saved elsewhere (the panel, another window) and merges them into unsaved edits.
-  const saveElsewhere = (customFilters) => extensionPage.evaluate(async (filters) => {
+  const saveElsewhere = (customFilters, more = {}) => extensionPage.evaluate(async ([filters, extra]) => {
     const { settings } = await chrome.runtime.sendMessage({ type: "GET_STATE" });
-    const response = await chrome.runtime.sendMessage({ type: "SAVE_SETTINGS", settings: { ...settings, customFilters: filters } });
+    const response = await chrome.runtime.sendMessage({ type: "SAVE_SETTINGS", settings: { ...settings, customFilters: filters, ...extra } });
     if (!response?.ok) throw new Error(response?.error);
-  }, customFilters);
+  }, [customFilters, more]);
   const secondSettings = await context.newPage();
   await secondSettings.goto(extensionPage.url());
   await secondSettings.waitForFunction(() => document.querySelector("#rules").value === "");
@@ -721,15 +763,19 @@ try {
   await secondSettings.waitForFunction(() => document.querySelector("#rule-status").textContent ===
     "Your rules changed in the side panel or another window: 1 added. Your unsaved edits are kept.");
   assert.equal(await secondSettings.inputValue("#rules"), "||draft.test^\n||elsewhere2.test^", "unsaved edits stay, the other change is merged");
+  // Turned-off filters changed elsewhere are merged too, so Save rules doesn't write the older text back.
+  await saveElsewhere("||elsewhere2.test^", { disabledFilters: "||off.test^" });
+  await secondSettings.waitForFunction(() => document.querySelector("#disabled").value === "||off.test^");
   await secondSettings.click("#save-rules");
   await secondSettings.waitForFunction(() => document.querySelector("#rule-status").textContent.startsWith("Saved 2 rules."));
   const savedFilters = () => extensionPage.evaluate(async () => (await chrome.storage.local.get("settings")).settings.customFilters);
   assert.equal(await savedFilters(), "||draft.test^\n||elsewhere2.test^");
+  assert.equal(await extensionPage.evaluate(async () => (await chrome.storage.local.get("settings")).settings.disabledFilters), "||off.test^");
   await secondSettings.getByRole("button", { name: "Undo saving the rule editor" }).click();
   await secondSettings.waitForFunction(() => document.querySelector("#rule-status").textContent === "Your previous rules are back.");
   assert.equal(await savedFilters(), "||elsewhere2.test^");
   await secondSettings.close();
-  await saveElsewhere("");
+  await saveElsewhere("", { disabledFilters: "" });
   await extensionPage.waitForFunction(() => document.querySelector("#rules").value === "");
   await extensionPage.fill("#rules", "||discard.test^");
   await extensionPage.click("#discard-rules");

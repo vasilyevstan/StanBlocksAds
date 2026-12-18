@@ -477,22 +477,34 @@ chrome.storage.onChanged.addListener((changes, area) => {
   const incoming = changes.settings?.newValue as Settings | undefined;
   if (area !== "local" || !incoming || !settings || pendingSaves || incoming.revision === settings.revision) return;
   void getSettings().then((latest) => {
-    if (rulesDirty && latest.customFilters !== settings.customFilters) {
-      const before = new Set(lines(settings.customFilters));
-      const after = new Set(lines(latest.customFilters));
-      let draft = text("rules").value;
-      let added = 0;
-      let removed = 0;
-      for (const line of after) if (!before.has(line) && !lines(draft).includes(line)) { draft = addLine(draft, line); added++; }
-      for (const line of before) {
-        if (after.has(line)) continue;
-        const next = removeLine(draft, line);
-        if (next !== draft) removed++;
-        draft = next;
-      }
-      text("rules").value = draft;
+    if (rulesDirty) {
+      // Merge into each unsaved draft line by line, so Save rules never writes the older text back.
+      const merge = (id: string, before: string, after: string): [number, number] => {
+        if (before === after) return [0, 0];
+        const old = new Set(lines(before));
+        const now = new Set(lines(after));
+        let draft = id === "only" ? lines(text(id).value.replace(/\s+/g, "\n")).join("\n") : text(id).value;
+        let added = 0;
+        let removed = 0;
+        for (const line of now) if (!old.has(line) && !lines(draft).includes(line)) { draft = addLine(draft, line); added++; }
+        for (const line of old) {
+          if (now.has(line)) continue;
+          const next = removeLine(draft, line);
+          if (next !== draft) removed++;
+          draft = next;
+        }
+        text(id).value = draft;
+        return [added, removed];
+      };
+      const merged = [merge("rules", settings.customFilters, latest.customFilters),
+        merge("disabled", settings.disabledFilters, latest.disabledFilters),
+        merge("only", settings.onlySites.join("\n"), latest.onlySites.join("\n"))];
+      const changed = latest.customFilters !== settings.customFilters || latest.disabledFilters !== settings.disabledFilters ||
+        latest.onlySites.join("\n") !== settings.onlySites.join("\n");
+      const added = merged.reduce((sum, [a]) => sum + a, 0);
+      const removed = merged.reduce((sum, [, r]) => sum + r, 0);
       const counts = [added ? `${added} added` : "", removed ? `${removed} removed` : ""].filter(Boolean).join(", ");
-      status("rule-status", `Your rules changed in the side panel or another window${counts ? `: ${counts}` : ""}. Your unsaved edits are kept.`);
+      if (changed) status("rule-status", `Your rules changed in the side panel or another window${counts ? `: ${counts}` : ""}. Your unsaved edits are kept.`);
     }
     adopt(latest);
     renderRules();
@@ -904,8 +916,9 @@ function applyMode(mode: Settings["mode"]) {
   document.body.dataset.mode = mode;
   for (const input of document.querySelectorAll<HTMLInputElement>('input[name="mode"]')) input.checked = input.value === mode;
 }
+let modeSaves = Promise.resolve();
 async function setMode(mode: Settings["mode"]) {
-  if (settings.mode === mode) return;
+  if (document.body.dataset.mode === mode) return;
   applyMode(mode);
   done.clear();
   $("paused-status").hidden = true;
@@ -918,15 +931,20 @@ async function setMode(mode: Settings["mode"]) {
   renderAdded();
   $("mode-status").textContent = mode === "advanced" ? "Advanced settings shown." : "Simple settings shown.";
   pendingSaves++;
-  try {
-    const current = await getSettings();
-    await save({ ...current, mode });
-    settings.mode = mode;
-    settings.revision = current.revision;
-  } catch (error) {
-    applyMode(settings.mode);
-    $("mode-status").textContent = `Mode not changed: ${errorText(error)}`;
-  } finally { pendingSaves--; }
+  // Save in the order chosen, so a quick switch back is the mode kept.
+  modeSaves = modeSaves.then(async () => {
+    try {
+      const next = { ...(await getSettings()), mode };
+      await save(next);
+      settings.mode = mode;
+      settings.revision = next.revision;
+    } catch (error) {
+      if (document.body.dataset.mode !== mode) return;
+      applyMode(settings.mode);
+      $("mode-status").textContent = `Mode not changed: ${errorText(error)}`;
+    } finally { pendingSaves--; }
+  });
+  await modeSaves;
 }
 for (const input of document.querySelectorAll<HTMLInputElement>('input[name="mode"]')) {
   input.addEventListener("change", () => void setMode(input.value as Settings["mode"]));
@@ -968,7 +986,10 @@ async function renderLists() {
   let total = 0;
   function row(id: string, url: string, network: number, cosmetic: number, date: number, removable: boolean, skipped = 0) {
     const core = Object.hasOwn(settings.lists, id);
-    const active = !core || settings.lists[id as keyof Settings["lists"]];
+    // Bundled lists outside the main three (Fanboy's Notifications) follow their switch and can't be removed.
+    const bundled = !core && !removable;
+    const active = bundled ? id === "notifications" && settings.controls.distractions
+      : !core || settings.lists[id as keyof Settings["lists"]];
     if (active) total += network;
     const item = document.createElement("div");
     item.className = "row";
@@ -985,7 +1006,7 @@ async function renderLists() {
       button.textContent = "Use bundled";
       button.onclick = () => void changeList("remove", id);
       item.append(button);
-    } else if (!core && id !== "threats") {
+    } else if (!core && !bundled && id !== "threats") {
       const extra = document.createElement("div");
       extra.className = "row";
       const name = document.createElement("span");

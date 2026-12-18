@@ -40,14 +40,14 @@ export function countBlocks(matches: chrome.declarativeNetRequest.MatchedRuleInf
 // `times` holds when each request was blocked, so it can be paired with the rule that blocked it.
 // `paths` keeps a few blocked file paths (never query strings) so the panel can show what was blocked.
 export type BlockedSource = { host: string; type: string; frameId: number; count: number; times?: number[]; paths?: string[]; morePaths?: boolean };
-// `timed` counts the times kept across all sources.
-export type BlockLog = { total: number; sources: Record<string, BlockedSource>; timed?: number };
+// `timed` counts the times kept across all sources; `pathCount` the paths kept per server.
+export type BlockLog = { total: number; sources: Record<string, BlockedSource>; timed?: number; pathCount?: Record<string, number> };
 // `morePaths` is set when other files were blocked than the paths kept.
 export type BlockedHost = { host: string; count: number; types: string[]; frameIds: number[]; paths: string[]; morePaths?: boolean };
 
 // Keep only what the panel shows: host, resource type, frame and up to `pathCap` file paths per
-// source, never query strings or fragments. The log lives in memory and session storage for the
-// current page only. Keeps the first `timeCap` block times of a page. A kept time is never dropped,
+// server across its sources, never query strings or fragments. The log lives in memory and session
+// storage for the current page only. Keeps the first `timeCap` block times of a page. A kept time is never dropped,
 // so a sorted block stays sorted; later blocks are listed under "Not sorted yet".
 export function recordBlock(log: BlockLog, url: string, type: string, frameId: number, at?: number, cap = 300, timeCap = 3000, pathCap = 5): void {
   let host: string;
@@ -62,8 +62,11 @@ export function recordBlock(log: BlockLog, url: string, type: string, frameId: n
   if (!source) return;
   path = path.length > 120 ? `${path.slice(0, 119)}…` : path;
   if (path !== "/" && !source.paths?.includes(path)) {
-    if ((source.paths?.length ?? 0) < pathCap) (source.paths ??= []).push(path);
-    else source.morePaths = true;
+    const kept = log.pathCount?.[host] ?? 0;
+    if (kept < pathCap) {
+      (source.paths ??= []).push(path);
+      (log.pathCount ??= {})[host] = kept + 1;
+    } else source.morePaths = true;
   }
   if (at === undefined || (log.timed ?? 0) >= timeCap) return;
   (source.times ??= []).push(at);
