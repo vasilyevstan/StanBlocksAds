@@ -29,7 +29,7 @@ describe("filter conversion", () => {
     const matches = [at("trackers", 900), at("trackers", 1000.6), at("ads", 1000.3), at("ads", 1500.1), at("missing", 1700)];
     const sorted = sortBlocks({ total: log.total, sources: Object.values(log.sources) }, matches, lists);
     expect(sorted.counts).toEqual({ ads: 2, trackers: 1, threats: 0, other: 0, unsorted: 1 });
-    expect(sorted.groups.ads).toEqual([{ host: "ads.test", count: 2, types: ["image", "sub_frame"], frameIds: [0, 4] }]);
+    expect(sorted.groups.ads).toEqual([{ host: "ads.test", count: 2, types: ["image", "sub_frame"], frameIds: [0, 4], paths: ["/banner.png", "/frame.html"] }]);
     expect(sorted.groups.trackers.map((h) => h.host)).toEqual(["pixel.test"]);
     // Blocked after Chrome's last report: known by server, not yet by list.
     expect(sorted.groups.unsorted.map((h) => h.host)).toEqual(["late.test"]);

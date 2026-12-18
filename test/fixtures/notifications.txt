@@ -1,0 +1,5 @@
+[Adblock Plus 2.0]
+! Title: Synthetic notifications fixture
+||push-prompt.test^
+##.push-prompt-box
+news.test##.newsletter-nag

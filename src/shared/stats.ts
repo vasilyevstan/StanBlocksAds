@@ -38,33 +38,49 @@ export function countBlocks(matches: chrome.declarativeNetRequest.MatchedRuleInf
 }
 
 // `times` holds when each request was blocked, so it can be paired with the rule that blocked it.
-export type BlockedSource = { host: string; type: string; frameId: number; count: number; times?: number[] };
+// `paths` keeps a few blocked file paths (never query strings) so the panel can show what was blocked.
+export type BlockedSource = { host: string; type: string; frameId: number; count: number; times?: number[]; paths?: string[]; morePaths?: boolean };
 // `timed` counts the times kept across all sources.
 export type BlockLog = { total: number; sources: Record<string, BlockedSource>; timed?: number };
-export type BlockedHost = { host: string; count: number; types: string[]; frameIds: number[] };
+// `morePaths` is set when other files were blocked than the paths kept.
+export type BlockedHost = { host: string; count: number; types: string[]; frameIds: number[]; paths: string[]; morePaths?: boolean };
 
-// Keep only what the panel shows: host, resource type and frame, never paths or query strings.
-// Keeps the first `timeCap` block times of a page. A kept time is never dropped, so a sorted block stays sorted;
-// later blocks are listed under "Not sorted yet".
-export function recordBlock(log: BlockLog, url: string, type: string, frameId: number, at?: number, cap = 300, timeCap = 3000): void {
+// Keep only what the panel shows: host, resource type, frame and up to `pathCap` file paths per
+// source, never query strings or fragments. The log lives in memory and session storage for the
+// current page only. Keeps the first `timeCap` block times of a page. A kept time is never dropped,
+// so a sorted block stays sorted; later blocks are listed under "Not sorted yet".
+export function recordBlock(log: BlockLog, url: string, type: string, frameId: number, at?: number, cap = 300, timeCap = 3000, pathCap = 5): void {
   let host: string;
-  try { host = new URL(url).hostname; } catch { return; }
+  let path: string;
+  try { ({ hostname: host, pathname: path } = new URL(url)); } catch { return; }
   if (!host) return;
   log.total++;
   const key = `${host} ${type} ${frameId}`;
   let source = log.sources[key];
   if (source) source.count++;
   else if (Object.keys(log.sources).length < cap) source = log.sources[key] = { host, type, frameId, count: 1 };
-  if (!source || at === undefined || (log.timed ?? 0) >= timeCap) return;
+  if (!source) return;
+  path = path.length > 120 ? `${path.slice(0, 119)}…` : path;
+  if (path !== "/" && !source.paths?.includes(path)) {
+    if ((source.paths?.length ?? 0) < pathCap) (source.paths ??= []).push(path);
+    else source.morePaths = true;
+  }
+  if (at === undefined || (log.timed ?? 0) >= timeCap) return;
   (source.times ??= []).push(at);
   log.timed = (log.timed ?? 0) + 1;
 }
 
-function addHost(hosts: Map<string, BlockedHost>, { host, type, frameId }: BlockedSource, count: number): void {
-  const entry = hosts.get(host) ?? { host, count: 0, types: [], frameIds: [] };
+function addHost(hosts: Map<string, BlockedHost>, { host, type, frameId, paths, morePaths }: BlockedSource, count: number): void {
+  const entry = hosts.get(host) ?? { host, count: 0, types: [], frameIds: [], paths: [] };
   entry.count += count;
   if (!entry.types.includes(type)) entry.types.push(type);
   if (!entry.frameIds.includes(frameId)) entry.frameIds.push(frameId);
+  for (const path of paths ?? []) {
+    if (entry.paths.includes(path)) continue;
+    if (entry.paths.length < 10) entry.paths.push(path);
+    else entry.morePaths = true;
+  }
+  if (morePaths) entry.morePaths = true;
   hosts.set(host, entry);
 }
 const byCount = (hosts: Map<string, BlockedHost>) =>
@@ -77,6 +93,8 @@ export function blockedHosts(log: BlockLog): BlockedHost[] {
 }
 
 export type Group = Category | "unsorted";
+/** A section hidden on the open page: `text` is a few of its words, for the panel only, never stored. */
+export type HiddenSection = { selector: string; count: number; text: string; tag: string; mine: boolean; cookie: boolean };
 // `waiting` counts the unsorted requests a later read of matched rules can still sort.
 export type SortedBlocks = { counts: Record<Group, number>; groups: Record<Group, BlockedHost[]>; waiting: number };
 

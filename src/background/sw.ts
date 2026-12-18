@@ -4,6 +4,8 @@ import { convertFilters, cosmeticsForHost, indexCosmetics, networkPath, networkP
 import { core, pruneLists, readLists, updateSubscriptions } from "./subscriptions.js";
 import { blockedHosts, numberRules, recordBlock, type BlockLog } from "../shared/stats.js";
 import { toolbarTitle } from "../shared/toolbar.js";
+import { readRules } from "../shared/my-rules.js";
+import { paramsRule, pingRule } from "../shared/protections.js";
 
 const RULESET_IDS = chrome.runtime.getManifest().declarative_net_request?.rule_resources
   ?.map((resource) => resource.id) ?? [];
@@ -19,25 +21,39 @@ let titleSettings: Settings | undefined;
 let cosmeticIndex: Promise<Record<string, CosmeticRule[]>> | undefined;
 
 let extraIndex: Promise<Record<string, CosmeticRule[]>> | undefined;
+// Notification and sign-up prompts: loaded only while that switch is on.
+let noticeIndex: Promise<Record<string, CosmeticRule[]>> | undefined;
+const loadIndex = (path: string) => fetch(chrome.runtime.getURL(path)).then((response) => {
+  if (!response.ok) throw new Error(`Cosmetic index unavailable (${response.status})`);
+  return response.json() as Promise<Record<string, CosmeticRule[]>>;
+});
 // Keep local ad-slot rules when a downloaded list replaces bundled EasyList.
 const adSlots: CosmeticRule[] = ["adsbygoogle", "advertisement", "ad-container", "ad-banner", "adbox", "advertising"]
   .map((name) => ({ selector: `aside.${name}`, include: [], exclude: [] }));
+let shownCache: { text: string; rules: { site: string; selector: string }[] } | undefined;
+function shownSections(text: string) {
+  if (shownCache?.text !== text) {
+    shownCache = { text, rules: readRules(text).flatMap((item) => item.kind === "show" ? [{ site: item.site, selector: item.selector }] : []) };
+  }
+  return shownCache.rules;
+}
 async function pageRules(url: URL, tokens: string[], initial: boolean) {
   const host = url.hostname;
   const settings = await getSettings();
   if (!settings.features.cosmetic || siteExcluded(settings, url)) {
-    return { selectors: [], cookies: [] };
+    return { selectors: [], cookies: [], mine: [] };
   }
-  cosmeticIndex ??= fetch(chrome.runtime.getURL("rules/cosmetics.json")).then((response) => {
-    if (!response.ok) throw new Error(`Cosmetic index unavailable (${response.status})`);
-    return response.json();
-  });
-  extraIndex ??= readLists(settings).then((lists) => indexCosmetics(lists.flatMap((list) => list.cosmetic)));
-  const [index, extra] = await Promise.all([cosmeticIndex, extraIndex]);
+  cosmeticIndex ??= loadIndex("rules/cosmetics.json");
+  // Lists without hiding rules (such as the threat list) are never read here.
+  extraIndex ??= readLists(settings, (s) => s.cosmetic > 0).then((lists) => indexCosmetics(lists.flatMap((list) => list.cosmetic)));
   const replaced = new Set(settings.subscriptions.map((s) => s.id));
+  const notices = settings.controls.distractions && !replaced.has("notifications");
+  if (notices) noticeIndex ??= loadIndex("rules/notifications-cosmetics.json");
+  const [index, extra, notice] = await Promise.all([cosmeticIndex, extraIndex, notices ? noticeIndex : undefined]);
   const lookup = (key: string) => [
     ...(index[key] ?? []).filter((r) => !r.list || !replaced.has(r.list)),
     ...(extra[key] ?? []),
+    ...(notice?.[key] ?? []),
   ];
   const labels = host.split(".");
   const scoped = ["*", ...labels.map((_, i) => `@${labels.slice(i).join(".")}`)]
@@ -47,9 +63,9 @@ async function pageRules(url: URL, tokens: string[], initial: boolean) {
   if (initial && settings.lists.ads) rules.push(...adSlots);
   const selectors = cosmeticsForHost(rules, host);
   const cookieSet = new Set(cosmeticsForHost(rules.filter((r) => r.list === "cookies"), host));
-  const cookies = selectors.filter((s) => cookieSet.has(s));
-  if (initial) selectors.push(...[...settings.customCosmetic, ...settings.importedCosmetic]
-    .filter((r) => domainMatches(host, r.hostname)).map((r) => r.selector));
+  const mine = initial ? [...settings.customCosmetic, ...settings.importedCosmetic]
+    .filter((r) => domainMatches(host, r.hostname)).map((r) => r.selector) : [];
+  selectors.push(...mine);
   if (initial && settings.lists.ads && domainMatches(host, "postimees.ee")) {
     selectors.push(".dfp-ad.dfp-ad--super-sitehat", ".aside--ad");
   }
@@ -60,7 +76,10 @@ async function pageRules(url: URL, tokens: string[], initial: boolean) {
   if (initial && settings.controls.distractions) {
     selectors.push(".newsletter-popup", ".floating-video-ad", ".survey-popup", ".push-notification-prompt");
   }
-  return { selectors, cookies };
+  // A section the user showed again (their site#@#selector rule) stays visible there, whichever rule hid it.
+  const shown = new Set(shownSections(settings.customFilters).filter((r) => domainMatches(host, r.site)).map((r) => r.selector));
+  const visible = (s: string) => !shown.has(s);
+  return { selectors: [...new Set(selectors)].filter(visible), cookies: selectors.filter((s) => cookieSet.has(s) && visible(s)), mine };
 }
 
 // Saved rules and their one-tab test must win and lose against list rules in the same way.
@@ -71,11 +90,14 @@ function customPriority(rule: NetworkRule): number {
 async function applyLists(settings: Settings): Promise<void> {
   const lists = await readLists(settings);
   const replaced = new Set(settings.subscriptions.map((s) => s.id));
-  const enableRulesetIds = RULESET_IDS.filter((id) => core(id) && settings.lists[id] && !replaced.has(id));
+  const enableRulesetIds = RULESET_IDS.filter((id) => !replaced.has(id) &&
+    (core(id) ? settings.lists[id] : id === "notifications" && settings.controls.distractions));
   const custom = convertFilters(settings.customFilters, 100000);
   if (custom.lineErrors.length) throw new Error("Check the custom filter syntax before saving.");
   for (const rule of custom.network) rule.priority = customPriority(rule);
-  const addRules: NetworkRule[] = numberRules([{ id: "custom", network: custom.network }, ...lists]);
+  const addRules: NetworkRule[] = numberRules([{ id: "custom", network: custom.network }, ...lists,
+    { id: "trackers", network: settings.features.pings ? [pingRule()] : [] },
+    { id: "params", network: settings.features.params ? [paramsRule()] : [] }]);
   if (settings.pausedSites.length || settings.onlySites.length) {
     const scope = settings.onlySites.length ? { excludedRequestDomains: settings.onlySites } : { requestDomains: settings.pausedSites };
     addRules.push({ id: 1, priority: 10000, action: { type: "allowAllRequests" },
@@ -108,6 +130,7 @@ async function applyLists(settings: Settings): Promise<void> {
   if (!settings.controls.automatic) await chrome.alarms.clear("refresh");
   else if (!await chrome.alarms.get("refresh")) await chrome.alarms.create("refresh", { periodInMinutes: 1440 });
   extraIndex = undefined;
+  if (!settings.controls.distractions) noticeIndex = undefined;
   if (settings.controls.debug) console.info("Applied filtering:", enabled.length, "static lists,", addRules.length, "dynamic rules");
 }
 

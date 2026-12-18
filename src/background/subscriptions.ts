@@ -52,10 +52,11 @@ async function download(id: string, url: string): Promise<Subscription> {
   return { id, url, key, updated: Date.now(), network: data.network.length, cosmetic: data.cosmetic.length, skipped };
 }
 
-export async function readLists(settings: Settings): Promise<(ListData & { id: string })[]> {
-  if (!settings.subscriptions.length) return [];
+export async function readLists(settings: Settings, keep: (list: Subscription) => boolean = () => true): Promise<(ListData & { id: string })[]> {
+  const wanted = settings.subscriptions.filter((list) => (!core(list.id) || settings.lists[list.id]) && keep(list));
+  if (!wanted.length) return [];
   const cache = await caches.open(cacheName);
-  return Promise.all(settings.subscriptions.filter(({ id }) => !core(id) || settings.lists[id]).map(async ({ key, id }) => {
+  return Promise.all(wanted.map(async ({ key, id }) => {
     const response = await cache.match(key);
     if (!response) throw new Error("Missing local list. Update now or turn off this list.");
     const data: ListData = await response.json();

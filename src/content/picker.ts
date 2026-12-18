@@ -4,6 +4,8 @@ import { validUserSelector } from "../ui/selectors.js";
 let active = false;
 let draftStyle: HTMLStyleElement | undefined;
 let savedStyle: HTMLStyleElement | undefined;
+// Saved hides by selector: page cleanup takes them over, so drop ours when one is shown again.
+const savedStyles = new Map<string, HTMLStyleElement>();
 let hovered: Element | undefined;
 let frameStyle: HTMLStyleElement | undefined;
 const probe = "data-sba-frame-probe";
@@ -141,9 +143,14 @@ if (!singleton.__sbaPickerInstalled) {
     if (message.type === "COMMIT_COSMETIC") {
       setDraft(message.selector, true);
       savedStyle = draftStyle;
+      if (draftStyle) savedStyles.set(message.selector, draftStyle);
       draftStyle = undefined;
     }
     if (message.type === "UNDO_COSMETIC") savedStyle?.remove();
+    if (message.type === "SHOW_SECTION" && message.show !== false) {
+      savedStyles.get(message.selector)?.remove();
+      savedStyles.delete(message.selector);
+    }
     if (message.type === "PREVIEW_COSMETIC") {
       try {
         const count = setDraft(message.selector ?? null, Boolean(message.enabled));

@@ -1,0 +1,30 @@
+{
+  "categories": {
+    "advertising": { "name": "Advertising", "color": "#cb55cd", "description": "Synthetic test category." },
+    "site_analytics": { "name": "Site Analytics", "color": "#87d7ef", "description": "Synthetic test category." },
+    "hosting": { "name": "Hosting", "color": "#e8e8e8", "description": "Synthetic test category." }
+  },
+  "organizations": {
+    "example_ads": {
+      "name": "Example Ads Ltd", "description": "Example Ads Ltd is a synthetic ad network used only in tests. It has no real counterpart.",
+      "website_url": "https://ads.test/", "country": "EE", "privacy_policy_url": "https://ads.test/privacy", "privacy_contact": null, "ghostery_id": null, "tags": []
+    },
+    "example_metrics": {
+      "name": "Example Metrics", "description": "Example Metrics measures synthetic visits for the test suite.",
+      "website_url": "javascript:alert(1)", "country": "", "privacy_policy_url": null, "privacy_contact": null, "ghostery_id": null, "tags": []
+    }
+  },
+  "patterns": {
+    "example_ad_server": { "name": "Example Ad Server", "category": "advertising", "organization": "example_ads", "alias": null, "website_url": null, "ghostery_id": null, "tags": [], "domains": ["ads.test", "adserver.test"], "filters": [] },
+    "example_tracker": { "name": "Example Tracker", "category": "site_analytics", "organization": "example_metrics", "alias": null, "website_url": null, "ghostery_id": null, "tags": [], "domains": ["tracker.test", "beacon.test"], "filters": [] },
+    "example_cdn": { "name": "Example CDN", "category": "hosting", "organization": null, "alias": null, "website_url": null, "ghostery_id": null, "tags": [], "domains": ["cdn.test"], "filters": [] }
+  },
+  "domains": {
+    "ads.test": "example_ad_server",
+    "adserver.test": "example_ad_server",
+    "tracker.test": "example_tracker",
+    "beacon.test": "example_tracker",
+    "cdn.test": "example_cdn"
+  },
+  "filters": {}
+}

@@ -1,6 +1,8 @@
-import { networkPath, networkPathHelp } from "../shared/filters.js";
-import { getSettings, pausedEntry, saveSettings, siteExcluded, type Settings } from "../shared/settings.js";
-import { countBlocks, sortBlocks, type BlockedHost, type BlockedSource, type Group, type ListInfo, type SortedBlocks } from "../shared/stats.js";
+import { convertFilters, networkPath, networkPathHelp } from "../shared/filters.js";
+import { domainMatches, getSettings, pausedEntry, saveSettings, siteExcluded, type Settings } from "../shared/settings.js";
+import { countBlocks, sortBlocks, type BlockedHost, type BlockedSource, type Group, type HiddenSection, type ListInfo, type SortedBlocks } from "../shared/stats.js";
+import { blockedWhat, categoryPhrases, describeHost, oftenNeeded, type Entities, type HostInfo } from "../shared/entities.js";
+import { addLine, removeLine } from "../shared/my-rules.js";
 import { toolbarTitle } from "../shared/toolbar.js";
 import { tabChange } from "./tab-change.js";
 import { validUserSelector } from "./selectors.js";
@@ -21,6 +23,8 @@ let hostname = "";
 let page: URL | undefined;
 let panelSettings: Settings | undefined;
 let matching = 0;
+// A few words of the picked item, saved with the hide so My rules can name it.
+let draftText = "";
 let previewing = false;
 let inferred = false;
 let live = false;
@@ -77,6 +81,7 @@ async function validateDraft(): Promise<void> {
     await sendToPage({ type: "PREVIEW_COSMETIC", selector, enabled: false });
     const response = await chrome.tabs.sendMessage(tabId, { type: "COUNT_SELECTOR", selector, tabId });
     matching = response?.count ?? 0;
+    draftText = typeof response?.text === "string" ? response.text.slice(0, 60) : "";
     $("matches").textContent = `${plural(matching, "matching element", "matching elements")}`;
     $("save-cosmetic").toggleAttribute("disabled", matching === 0);
     if (matching > 50) showStatus("Broad match: review every highlighted item before saving.");
@@ -122,6 +127,7 @@ function applyState(settings: Settings): void {
   $("health").textContent = `Level: ${settings.preset}. Change protection in Settings.`;
   renderNetwork();
   renderBlocks();
+  renderHidden();
 }
 
 $("site-switch").addEventListener("click", async () => {
@@ -138,11 +144,6 @@ $("site-switch").addEventListener("click", async () => {
 
 // --- Counts and blocked sources ---------------------------------------------
 
-const typeNames: Record<string, string> = {
-  image: "images", script: "scripts", sub_frame: "frames", xmlhttprequest: "data", media: "media",
-  stylesheet: "styles", font: "fonts", ping: "pings", websocket: "live data", object: "plugins", other: "other",
-};
-
 function allowFilter(host: string): string {
   return `@@||${host}^$${topDomains ? "top" : "domain"}=${hostname}`;
 }
@@ -150,34 +151,141 @@ function allowFilter(host: string): string {
 const groupNames: [Group, string][] = [
   ["ads", "Ads"], ["trackers", "Trackers"], ["threats", "Potential threats"], ["other", "Other blocks"], ["unsorted", "Not sorted yet"],
 ];
-// Groups the user opened stay open while live counts update.
+// Groups and servers the user opened stay open while live counts update.
 const openGroups = new Set<Group>();
+const openServers = new Set<string>();
+const wholeGroups = new Set<Group | "all">();
 const here = (entry: BlockedHost) => allowFrame !== undefined && allowFrame > 0 && entry.frameIds.includes(allowFrame);
 const hereFirst = (hosts: BlockedHost[]) => [...hosts].sort((a, b) => Number(here(b)) - Number(here(a)));
 const allowedFilters = () => new Set((panelSettings?.customFilters ?? "").split(/\r?\n/));
 
-function sourceItem(entry: BlockedHost, allowed: Set<string>): HTMLLIElement {
+// Who runs each server: Ghostery's tracker database, loaded once when the panel opens.
+let names: Entities | undefined;
+void fetch("data/entities.json").then((response) => response.ok ? response.json() : undefined).then((db: Entities | undefined) => {
+  names = db;
+  if (db) renderBlocks();
+}).catch(() => undefined);
+const regions = (() => { try { return new Intl.DisplayNames(["en"], { type: "region" }); } catch { return undefined; } })();
+// The registrable part of a host, near enough for "part of the site you're on": news.bbc.co.uk -> bbc.co.uk.
+function siteOf(host: string) {
+  const labels = host.split(".");
+  const short = labels.length > 2 && labels.at(-1)!.length === 2 && labels.at(-2)!.length <= 3;
+  return labels.slice(short ? -3 : -2).join(".");
+}
+// Ad or tracking wording comes from the list that blocked it, otherwise from what the server is.
+function wording(group: Group, info?: HostInfo): Group {
+  if (group !== "other" && group !== "unsorted") return group;
+  if (info?.category === "advertising" || info?.category === "pornvertising") return "ads";
+  return info?.category === "site_analytics" ? "trackers" : group;
+}
+const listReason: Partial<Record<Group, string>> = {
+  ads: "Your filter lists block it as an ad server.", trackers: "Your filter lists block it as a tracker.",
+  threats: "Your filter lists block it as a potential threat.",
+};
+
+function paragraph(...parts: (string | Node)[]) {
+  const element = document.createElement("p");
+  element.append(...parts);
+  return element;
+}
+function bold(text: string) {
+  const element = document.createElement("strong");
+  element.textContent = text;
+  return element;
+}
+function hostName(host: string) {
+  // Let long server names wrap at dots, not mid-word.
+  return host.split(".").flatMap((part, i, parts) => i < parts.length - 1 ? [`${part}.`, document.createElement("wbr")] : [part]);
+}
+
+function serverDetail(entry: BlockedHost, info: HostInfo | undefined, group: Group): HTMLElement[] {
+  const parts: HTMLElement[] = [];
+  if (info?.company) {
+    const country = info.country && regions?.of(info.country);
+    parts.push(paragraph("Run by ", bold(info.company), country ? `, based in ${country}.` : "."));
+  }
+  if (info) {
+    parts.push(paragraph(`Category: ${info.categoryName}. ${categoryPhrases[info.category] ?? ""}${
+      oftenNeeded.has(info.category) ? " Sites sometimes need this to work." : ""}`));
+    if (info.about) parts.push(paragraph(info.about));
+  } else {
+    parts.push(paragraph(`This server isn’t in Ghostery’s tracker database, so its owner is unknown. ${listReason[group] ?? "Your filter lists block it."}`));
+  }
+  if (siteOf(entry.host) === siteOf(hostname)) parts.push(paragraph(`It’s part of ${siteOf(hostname)}, the site you’re on.`));
+  if (group === "threats") parts.push(paragraph("A match does not mean your computer is infected."));
+  if (entry.paths.length) {
+    const files = document.createElement("ul");
+    files.className = "files";
+    files.append(...entry.paths.slice(0, 5).map((path) => {
+      const item = document.createElement("li");
+      const code = document.createElement("code");
+      code.textContent = path;
+      item.append(code);
+      return item;
+    }));
+    const rest = entry.paths.length - 5;
+    const more = rest > 0 ? `and ${rest}${entry.morePaths ? "+" : ""} more` : entry.morePaths ? "and more" : "";
+    parts.push(paragraph(bold("Blocked files")), files, ...(more ? [paragraph(more)] : []));
+  }
+  if (info?.link) {
+    const link = document.createElement("a");
+    link.href = info.link;
+    link.target = "_blank";
+    link.rel = "noreferrer";
+    link.textContent = `More about ${info.company ?? info.tracker}`;
+    const note = document.createElement("span");
+    note.className = "visually-hidden";
+    note.textContent = " (opens in a new tab)";
+    link.append(note);
+    parts.push(paragraph(link));
+  }
+  parts.push(paragraph(`Allow lets ${entry.host} load on ${hostname} only. The page reloads.`));
+  return parts;
+}
+
+function sourceItem(entry: BlockedHost, allowed: Set<string>, group: Group): HTMLLIElement {
+  const info = names ? describeHost(names, entry.host) : undefined;
+  const key = `${group}|${entry.host}`;
+  const open = openServers.has(key);
   const item = document.createElement("li");
+  const toggle = document.createElement("button");
+  toggle.className = "server";
+  toggle.dataset.focusKey = `server:${key}`;
+  toggle.setAttribute("aria-expanded", String(open));
+  const detailId = `server-${group}-${entry.host.replace(/[^a-z0-9-]/gi, "-")}`;
+  toggle.setAttribute("aria-controls", detailId);
   const name = document.createElement("span");
   name.className = "host";
-  // Let long server names wrap at dots, not mid-word.
-  name.append(...entry.host.split(".").flatMap((part, i, parts) =>
-    i < parts.length - 1 ? [`${part}.`, document.createElement("wbr")] : [part]));
+  name.append(...(info ? [info.tracker] : hostName(entry.host)));
   const kind = document.createElement("span");
   kind.className = "kind";
-  kind.textContent = `${here(entry) ? "In the item you right-clicked · " : ""}${entry.types.map((t) => typeNames[t] ?? t).join(", ")}`;
+  kind.append(`${here(entry) ? "In the item you right-clicked · " : ""}${blockedWhat(wording(group, info), entry.types)} · `,
+    ...(info ? hostName(entry.host) : ["Owner unknown"]));
+  toggle.append(name, kind);
+  toggle.addEventListener("click", () => {
+    if (openServers.has(key)) openServers.delete(key);
+    else openServers.add(key);
+    renderBlocks();
+  });
   const count = document.createElement("span");
   count.className = "count";
   count.textContent = String(entry.count);
   count.setAttribute("aria-label", plural(entry.count, "request", "requests"));
   const button = document.createElement("button");
+  button.className = "allow";
   const done = allowed.has(allowFilter(entry.host));
   button.textContent = done ? "Allowed" : "Allow";
   button.disabled = done || !ready();
   button.setAttribute("aria-label", done ? `${entry.host} is allowed on ${hostname}` : `Allow ${entry.host} on ${hostname}`);
   button.addEventListener("click", () => void allowSource(entry.host));
+  const detail = document.createElement("div");
+  detail.className = "server-detail";
+  detail.id = detailId;
+  detail.hidden = !open;
+  if (open) detail.append(...serverDetail(entry, info, group));
+  item.dataset.host = entry.host;
   item.toggleAttribute("data-here", here(entry));
-  item.append(name, count, button, kind);
+  item.append(toggle, count, button, detail);
   return item;
 }
 
@@ -185,13 +293,27 @@ function sourceItem(entry: BlockedHost, allowed: Set<string>): HTMLLIElement {
 // control in the same group (a server can be listed under two types).
 function keepFocus(render: () => void): void {
   const active = document.activeElement;
-  const key = (el: Element) =>
+  const key = (el: Element) => (el as HTMLElement).dataset.focusKey ??
     `${el.closest<HTMLElement>("[data-group]")?.dataset.group ?? ""}|${el.tagName}|${el.getAttribute("aria-label") ?? ""}`;
   const focused = active && $("blocked").contains(active) ? key(active) : undefined;
   render();
   if (!focused || active?.isConnected) return;
   [...$("blocked").querySelectorAll<HTMLElement>("button, summary")]
     .find((el) => key(el) === focused && el.checkVisibility())?.focus();
+}
+
+function moreButton(group: Group | "all", total: number, label: string) {
+  const button = document.createElement("button");
+  button.className = "quiet more";
+  button.dataset.focusKey = `more:${group}`;
+  const whole = wholeGroups.has(group);
+  button.textContent = whole ? "Show fewer" : `Show all ${total} ${label}`;
+  button.addEventListener("click", () => {
+    if (whole) wholeGroups.delete(group);
+    else wholeGroups.add(group);
+    renderBlocks();
+  });
+  return button;
 }
 
 function renderBreakdown(counts: Record<Group, number>, groups?: SortedBlocks["groups"]): void {
@@ -229,8 +351,10 @@ function renderBreakdown(counts: Record<Group, number>, groups?: SortedBlocks["g
     const list = document.createElement("ul");
     list.className = "sources";
     list.setAttribute("aria-label", `${label} blocked on ${hostname}`);
-    list.append(...hereFirst(hosts).map((entry) => sourceItem(entry, allowed)));
+    const ordered = hereFirst(hosts);
+    list.append(...(wholeGroups.has(group) ? ordered : ordered.slice(0, 8)).map((entry) => sourceItem(entry, allowed, group)));
     details.append(summary, list);
+    if (ordered.length > 8) details.append(moreButton(group, ordered.length, label.toLowerCase()));
     item.append(details);
     return [item];
   }));
@@ -239,8 +363,8 @@ function renderBreakdown(counts: Record<Group, number>, groups?: SortedBlocks["g
 function renderSourceList(hosts: BlockedHost[]): void {
   const allowed = allowedFilters();
   const ordered = hereFirst(hosts);
-  $("sources").replaceChildren(...(showAll ? ordered : ordered.slice(0, 6)).map((entry) => sourceItem(entry, allowed)));
-  $("more-sources").hidden = ordered.length <= 6;
+  $("sources").replaceChildren(...(showAll ? ordered : ordered.slice(0, 8)).map((entry) => sourceItem(entry, allowed, "unsorted")));
+  $("more-sources").hidden = ordered.length <= 8;
   $("more-sources").textContent = showAll ? "Show fewer" : `Show all ${ordered.length}`;
 }
 
@@ -399,6 +523,152 @@ async function allowSource(host: string): Promise<void> {
   }
 }
 
+// --- Hidden on this page ------------------------------------------------------
+
+let hidden: HiddenSection[] | undefined;
+// Sections shown again from this panel stay listed, with Hide again, until the page changes.
+const shownHere = new Map<string, { section: HiddenSection; undo: () => Promise<void> }>();
+const peeking = new Set<string>();
+let allHidden = false;
+
+async function loadHidden(): Promise<void> {
+  if (ready() && !paused) {
+    try {
+      const response = await chrome.tabs.sendMessage(tabId, { type: "HIDDEN_SECTIONS", tabId }, { frameId: 0 });
+      hidden = Array.isArray(response?.sections) ? response.sections : [];
+    } catch { hidden = undefined; }
+  }
+  renderHidden();
+}
+function forgetHidden() {
+  hidden = undefined;
+  shownHere.clear();
+  peeking.clear();
+  renderHidden();
+}
+
+const sectionKind = (tag: string) =>
+  tag === "img" || tag === "picture" ? "Image" : tag === "iframe" ? "Embedded frame" : tag === "video" ? "Video" : "Section";
+const sectionLabel = (section: HiddenSection) => `${sectionKind(section.tag)}${section.text ? `: “${section.text}”` : " without text"}`;
+
+function renderHidden(): void {
+  const box = $("hidden-box");
+  box.hidden = !page || paused;
+  if (box.hidden) return;
+  const cleanup = panelSettings?.features.cosmetic ?? true;
+  // The user's own hides first; otherwise top of the page first.
+  const rows = [...(hidden ?? []).filter((s) => !shownHere.has(s.selector)), ...[...shownHere.values()].map((v) => v.section)]
+    .sort((a, b) => Number(b.mine) - Number(a.mine));
+  $("hidden-count").textContent = hidden ? `(${hidden.length})` : "";
+  $("hidden-note").textContent = !cleanup ? "Page cleanup is off, so nothing is hidden. Turn it on in Settings → Protection."
+    : !hidden ? "To list hidden sections, let StanBlocksAds access websites in Settings → Protection, then reload the page."
+      : !rows.length ? "Nothing is hidden on this page."
+        : "Peek shows a section for a moment. Show again keeps it visible on this site.";
+  $("hidden-list").replaceChildren(...(allHidden ? rows : rows.slice(0, 8)).map(sectionRow));
+  $("more-hidden").hidden = rows.length <= 8;
+  $("more-hidden").textContent = allHidden ? "Show fewer" : `Show all ${rows.length}`;
+}
+
+function sectionRow(section: HiddenSection): HTMLLIElement {
+  const shown = shownHere.has(section.selector);
+  const label = sectionLabel(section);
+  const item = document.createElement("li");
+  const title = document.createElement("p");
+  title.className = "what";
+  title.textContent = shown ? `Shown again · ${label}` : label;
+  const by = document.createElement("p");
+  by.className = "hint";
+  by.textContent = `${section.mine ? "Hidden by you" : section.cookie ? "Cookie banner hidden by your filter lists" : "Hidden by your filter lists"}${
+    section.count > 1 ? ` · ${section.count} items` : ""}`;
+  const actions = document.createElement("div");
+  actions.className = "actions";
+  if (!shown) {
+    const peek = document.createElement("button");
+    peek.textContent = "Peek";
+    peek.dataset.focusKey = `peek:${section.selector}`;
+    peek.setAttribute("aria-pressed", String(peeking.has(section.selector)));
+    peek.setAttribute("aria-label", `Peek: ${label}`);
+    peek.addEventListener("click", () => void hiddenAction(peek.dataset.focusKey!, async () => {
+      const on = !peeking.has(section.selector);
+      await chrome.tabs.sendMessage(tabId, { type: "PEEK_SECTION", selector: section.selector, on }, { frameId: 0 });
+      if (on) peeking.add(section.selector);
+      else peeking.delete(section.selector);
+    }));
+    actions.append(peek);
+  }
+  const main = document.createElement("button");
+  main.textContent = shown ? "Hide again" : "Show again";
+  main.dataset.focusKey = `show:${section.selector}`;
+  main.setAttribute("aria-label", `${main.textContent}: ${label}`);
+  main.addEventListener("click", () => void hiddenAction(main.dataset.focusKey!, () => shown ? hideAgain(section) : showAgain(section)));
+  actions.append(main);
+  item.append(title, by, actions);
+  return item;
+}
+
+async function hiddenAction(focusKey: string, run: () => Promise<void>) {
+  try {
+    if (!ready() || paused) return;
+    await run();
+  } catch (error) {
+    showStatus(error instanceof Error ? error.message : String(error), true);
+  }
+  renderHidden();
+  $("hidden-list").querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus();
+}
+
+async function showAgain(section: HiddenSection) {
+  const current = await getSettings();
+  const own = (rule: { hostname: string; selector: string }) => rule.selector === section.selector && domainMatches(hostname, rule.hostname);
+  let next: Settings;
+  let undo: () => Promise<void>;
+  if (section.mine) {
+    // The user's own hide: remove it, whether it was picked here or written as a rule.
+    const picked = current.customCosmetic.filter(own);
+    const imported = current.importedCosmetic.filter(own);
+    const lines = imported.map((rule) => `${rule.hostname}##${rule.selector}`);
+    next = { ...current, customCosmetic: current.customCosmetic.filter((r) => !own(r)),
+      importedCosmetic: current.importedCosmetic.filter((r) => !own(r)), customFilters: lines.reduce(removeLine, current.customFilters) };
+    undo = async () => {
+      const latest = await getSettings();
+      await saveSettings({ ...latest, customCosmetic: [...latest.customCosmetic, ...picked],
+        importedCosmetic: [...latest.importedCosmetic, ...imported], customFilters: lines.reduce(addLine, latest.customFilters) });
+    };
+  } else {
+    // A list's hide: a site#@#selector rule keeps it visible on this site and shows in My rules.
+    const line = `${hostname}#@#${section.selector}`;
+    if (convertFilters(line).lineErrors.length) throw new Error("This section can’t be shown again from here. Turn blocking off for this site instead.");
+    next = { ...current, customFilters: addLine(current.customFilters, line) };
+    undo = async () => {
+      const latest = await getSettings();
+      await saveSettings({ ...latest, customFilters: removeLine(latest.customFilters, line) });
+    };
+  }
+  await saveSettings(next);
+  peeking.delete(section.selector);
+  await chrome.tabs.sendMessage(tabId, { type: "SHOW_SECTION", selector: section.selector, show: true }, { frameId: 0 }).catch(() => undefined);
+  shownHere.set(section.selector, { section, undo });
+  showStatus(`Showing it again on ${hostname}. It’s listed in Settings → My rules.`);
+}
+
+async function hideAgain(section: HiddenSection) {
+  const entry = shownHere.get(section.selector);
+  if (!entry) return;
+  await entry.undo();
+  shownHere.delete(section.selector);
+  await chrome.tabs.sendMessage(tabId, { type: "SHOW_SECTION", selector: section.selector, show: false }, { frameId: 0 }).catch(() => undefined);
+  showStatus(`Hidden again on ${hostname}.`);
+  await loadHidden();
+}
+
+$("more-hidden").addEventListener("click", () => {
+  allHidden = !allHidden;
+  renderHidden();
+});
+$("hidden-here").addEventListener("toggle", () => {
+  if ($<HTMLDetailsElement>("hidden-here").open) void loadHidden();
+});
+
 // --- Start and stay connected ------------------------------------------------
 
 function connect(): void {
@@ -415,6 +685,7 @@ function connect(): void {
     if (message.type === "REFRESH_COUNTS") {
       resetBreakdownRetries();
       void loadBlocks().then(showBreakdown);
+      void loadHidden();
     }
   });
   // The worker can restart at any time; reconnect so live counts and menu actions keep arriving.
@@ -442,8 +713,8 @@ async function showAllow(frameId: number): Promise<void> {
     renderBlocks();
   }
   const scope = groups.length ? $("breakdown") : $("sources");
-  const first = scope.querySelector<HTMLButtonElement>("li[data-here] button:not(:disabled)")
-    ?? scope.querySelector<HTMLButtonElement>(groups.length ? "details[open] button:not(:disabled)" : "button:not(:disabled)");
+  const first = scope.querySelector<HTMLButtonElement>("li[data-here] button.allow:not(:disabled)")
+    ?? scope.querySelector<HTMLButtonElement>(groups.length ? "details[open] button.allow:not(:disabled)" : "button.allow:not(:disabled)");
   (groups.length ? first?.closest("details") ?? $("breakdown") : $("sources-box")).scrollIntoView({ block: "start" });
   first?.focus();
   showStatus(first ? "Choose what to allow on this site. Ads often load from several servers." : $("allow-help").textContent ?? "");
@@ -462,6 +733,7 @@ async function start(): Promise<void> {
     applyState(state.settings);
     await loadBlocks();
     void showBreakdown();
+    void loadHidden();
     const preview = state.preview;
     if (!paused && preview?.tabId === tabId && preview.site === hostname) {
       $<HTMLDetailsElement>("network").open = true;
@@ -584,15 +856,17 @@ $("save-cosmetic").addEventListener("click", async () => {
     const permission = await chrome.permissions.request({ origins: [`https://*.${hostname}/*`, `http://*.${hostname}/*`] });
     if (!permission) throw new Error("Site access was not granted; nothing was saved.");
     const current = await getSettings();
-    const settings = { ...current, customCosmetic: [...current.customCosmetic, { hostname, selector }] };
+    const settings = { ...current, customCosmetic: [...current.customCosmetic, { hostname, selector, ...(draftText ? { label: draftText } : {}) }] };
     await saveSettings(settings);
     previous = { kind: "cosmetic", selector };
     $("undo").removeAttribute("disabled");
     await sendToPage({ type: "COMMIT_COSMETIC", selector });
+    await chrome.tabs.sendMessage(tabId, { type: "SHOW_SECTION", selector, show: false, mine: true }, { frameId: 0 }).catch(() => undefined);
     $("selection").hidden = true;
     selectorInput.value = "";
     await validateDraft();
     showStatus("Kept hidden on this site. Undo is available here.");
+    void loadHidden();
   } catch (error) { showStatus(error instanceof Error ? error.message : String(error), true); }
 });
 $("undo").addEventListener("click", async () => {
@@ -603,6 +877,8 @@ $("undo").addEventListener("click", async () => {
     await saveSettings({ ...current, customCosmetic: current.customCosmetic.filter((r) =>
       r.hostname !== hostname || r.selector !== selector) });
     await sendToPage({ type: "UNDO_COSMETIC" }).catch(() => undefined);
+    await chrome.tabs.sendMessage(tabId, { type: "SHOW_SECTION", selector, show: true }, { frameId: 0 }).catch(() => undefined);
+    void loadHidden();
   } else {
     if (current.customFilters !== previous.after) return showStatus("Rules changed in Settings since then. Edit them in My rules instead.", true);
     await saveSettings({ ...current, customFilters: previous.before });
@@ -731,8 +1007,11 @@ chrome.tabs.onUpdated.addListener((id, change, tab) => {
     snapshot++;
     resetBreakdownRetries();
   }
-  // A new document gets new matched rules once it loads.
-  if (change.status === "loading") matched = undefined;
+  // A new document gets new matched rules and hides once it loads.
+  if (change.status === "loading") {
+    matched = undefined;
+    forgetHidden();
+  }
   // A different site gets a fresh panel; same-site navigation keeps drafts and counts in place.
   const next = tabChange(change, tab.url, page);
   if (next.action === "reload") return location.reload();
@@ -740,7 +1019,10 @@ chrome.tabs.onUpdated.addListener((id, change, tab) => {
     page = next.page;
     if (panelSettings) applyState(panelSettings);
   }
-  if (change.status === "complete") void showBreakdown();
+  if (change.status === "complete") {
+    void showBreakdown();
+    setTimeout(() => void loadHidden(), 400);
+  }
 });
 renderNetwork();
 void start();

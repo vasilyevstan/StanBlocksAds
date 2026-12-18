@@ -1,4 +1,6 @@
 import { getSettings, siteExcluded } from "../shared/settings.js";
+import type { HiddenSection } from "../shared/stats.js";
+import { sectionText } from "./section-text.js";
 
 function restoreScroll(): boolean {
   const root = [document.documentElement, document.body];
@@ -15,9 +17,71 @@ function restoreScroll(): boolean {
   return true;
 }
 
+// Applied hides, kept with the style element that carries them, so the side panel can list them and
+// show one again without reloading the page.
+// `peek` shows a section for a moment, outlined, while it stays on the panel's list.
+const hides = { sheets: [] as { style: HTMLStyleElement; selectors: string[] }[], cookies: new Set<string>(),
+  mine: new Set<string>(), shown: new Set<string>(), peek: new Set<string>(), outline: undefined as HTMLStyleElement | undefined };
+const css = (selectors: string[]) => selectors.filter((s) => !hides.shown.has(s) && !hides.peek.has(s)).map((s) =>
+  `${s}{display:none!important;${hides.cookies.has(s) ? "--sba-cookie-hidden:1!important" : ""}}`).join("\n");
+function addSheet(selectors: string[]) {
+  if (!selectors.length) return;
+  const style = document.createElement("style");
+  style.textContent = css(selectors);
+  (document.head ?? document.documentElement).append(style);
+  hides.sheets.push({ style, selectors });
+}
+
+function hiddenSections(limit = 60): HiddenSection[] {
+  const found: (HiddenSection & { first: Element })[] = [];
+  for (const selector of new Set(hides.sheets.flatMap((sheet) => sheet.selectors))) {
+    if (hides.shown.has(selector)) continue;
+    let matches: NodeListOf<Element>;
+    try { matches = document.querySelectorAll(selector); } catch { continue; }
+    if (!matches.length) continue;
+    found.push({ selector, count: matches.length, text: sectionText(matches[0]), tag: matches[0].localName,
+      mine: hides.mine.has(selector), cookie: hides.cookies.has(selector), first: matches[0] });
+  }
+  // Top of the page first, as the visitor reads it.
+  found.sort((a, b) => a.first === b.first ? 0 : a.first.compareDocumentPosition(b.first) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+  return found.slice(0, limit).map(({ first: _first, ...section }) => section);
+}
+
+function restyle(selector: string) {
+  const sheets = hides.sheets.filter((sheet) => sheet.selectors.includes(selector));
+  for (const sheet of sheets) sheet.style.textContent = css(sheet.selectors);
+  return sheets.length;
+}
+function showSection(selector: string, show: boolean) {
+  if (show) hides.shown.add(selector);
+  else hides.shown.delete(selector);
+  if (!restyle(selector) && !show) addSheet([selector]);
+}
+function peekSection(selector: string, on: boolean) {
+  if (on) hides.peek.add(selector);
+  else hides.peek.delete(selector);
+  restyle(selector);
+  hides.outline ??= (document.head ?? document.documentElement).appendChild(document.createElement("style"));
+  hides.outline.textContent = [...hides.peek].map((s) => `${s}{outline:3px dashed #2f7dff!important;outline-offset:2px!important}`).join("\n");
+  if (on) document.querySelector(selector)?.scrollIntoView({ block: "center", behavior: "smooth" });
+}
+
 async function start() {
   const settings = await getSettings();
   if (!settings.features.cosmetic || siteExcluded(settings, new URL(location.href))) return;
+  chrome.runtime.onMessage.addListener((message, _sender, respond) => {
+    if (message?.type === "HIDDEN_SECTIONS") respond({ sections: hiddenSections() });
+    else if (message?.type === "SHOW_SECTION" && typeof message.selector === "string") {
+      // A hide the user just saved in the panel arrives as mine, so it's listed and can be shown again.
+      if (message.mine === true) hides.mine.add(message.selector);
+      peekSection(message.selector, false);
+      showSection(message.selector, message.show !== false);
+      respond({ ok: true });
+    } else if (message?.type === "PEEK_SECTION" && typeof message.selector === "string") {
+      peekSection(message.selector, message.on === true);
+      respond({ ok: true });
+    }
+  });
   if (settings.controls.contextMenu) {
     const world = globalThis as typeof globalThis & { __sbaTarget?: WeakRef<Element> };
     document.addEventListener("contextmenu", (event) => {
@@ -42,20 +106,15 @@ async function start() {
     pending.clear();
     if (initial || tokens.length) {
       tokens.forEach((token) => seen.add(token));
-      const result: { error?: string; selectors: string[]; cookies: string[] } =
+      const result: { error?: string; selectors: string[]; cookies: string[]; mine?: string[] } =
         await chrome.runtime.sendMessage({ type: "PAGE_RULES", tokens, initial });
       if (result.error) throw new Error(result.error);
+      result.cookies.forEach((s) => hides.cookies.add(s));
+      result.mine?.forEach((s) => hides.mine.add(s));
       // A rule that matches the root or body would blank the whole page; skip it.
-      const selectors = result.selectors.filter((s) => {
+      addSheet(result.selectors.filter((s) => {
         try { return !document.documentElement.matches(s) && !document.body?.matches(s); } catch { return false; }
-      });
-      if (selectors.length) {
-        const style = document.createElement("style");
-        const cookies = new Set(result.cookies);
-        style.textContent = selectors.map((s) =>
-          `${s}{display:none!important;${cookies.has(s) ? "--sba-cookie-hidden:1!important" : ""}}`).join("\n");
-        (document.head ?? document.documentElement).append(style);
-      }
+      }));
     }
     if (checkScroll && restoreScroll()) checkScroll = false;
   }

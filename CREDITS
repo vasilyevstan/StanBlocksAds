@@ -4,7 +4,14 @@ https://easylist.to/ and contributors. https://easylist.to/pages/licence.html
 The compiled filter data is an adaptation (subset, deduplication, translation
 to Chrome request rules and CSS) under CC BY-SA 3.0 Unported:
 https://creativecommons.org/licenses/by-sa/3.0/
-EasyList Cookie List (Fanboy and The EasyList authors) is adapted in the
-same way under CC BY 3.0: https://creativecommons.org/licenses/by/3.0/
+EasyList Cookie List and Fanboy's Notifications List (Fanboy and The
+EasyList authors) are adapted in the same way under CC BY 3.0:
+https://creativecommons.org/licenses/by/3.0/
+Ghostery Tracker Database: Copyright Ghostery GmbH.
+https://github.com/ghostery/trackerdb
+data/entities.json is an adaptation (subset of fields, descriptions shortened
+to their first sentence) and is shared under the same license,
+CC BY-NC-SA 4.0: https://creativecommons.org/licenses/by-nc-sa/4.0/
+It is used only to describe blocked servers in the panel, not to block.
 See report.json in the build for sources, hashes, dates and changes.
 No endorsement by list authors is implied.
