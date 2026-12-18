@@ -12,7 +12,7 @@
 </header>
 <main>
   <section id="blocked" hidden>
-    <strong id="total" role="status">Counting…</strong>
+    <strong id="total">Counting…</strong>
     <ul id="breakdown" aria-label="Blocked on this page by type" hidden></ul>
     <p id="count-note" class="hint"></p>
     <div id="see-blocked-box" hidden>
@@ -25,6 +25,9 @@
       <ul id="sources" class="sources" aria-labelledby="sources-title"></ul>
       <button class="quiet" id="more-sources" hidden>Show all</button>
     </div>
+  </section>
+  <section id="allowed-box" hidden aria-labelledby="allowed-title"><h2 id="allowed-title">Allowed on this site</h2>
+    <ul id="allowed-here" class="sources" aria-labelledby="allowed-title"></ul>
   </section>
   <section id="hide"><h2>Still see an ad?</h2>
     <p>Pick it on the page and preview the result before you keep it hidden.</p>
@@ -39,7 +42,7 @@
   </section>
   <section id="hidden-box" hidden>
     <details id="hidden-here"><summary>Hidden on this page <span id="hidden-count"></span></summary>
-      <p id="hidden-note" class="hint">Sections your filter lists or you hid on this page. Peek shows one for a moment; Show again keeps it visible on this site.</p>
+      <p id="hidden-note" class="hint">Sections your filter lists or you hid on this page. Peek outlines one on the page until you press Peek again. Show again keeps it visible on this site.</p>
       <ul id="hidden-list" class="sections" aria-label="Hidden on this page"></ul>
       <button class="quiet" id="more-hidden" hidden>Show all</button>
     </details>

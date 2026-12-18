@@ -94,7 +94,8 @@ body.panel { min-height: 100vh; }
 .sources .server:not(:disabled):hover { background: var(--surface); border: 0; }
 .sources .server:hover .host { color: var(--signal); }
 .sources .host { grid-column: 2; overflow-wrap: break-word; min-width: 0; font-size: 14px; font-weight: 650; }
-.sources .kind { grid-column: 2; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+.sources .kind { grid-column: 2; font-size: 12.5px; color: var(--muted); overflow-wrap: break-word; }
+#allowed-here p { margin: 0; min-width: 0; overflow-wrap: break-word; }
 .sources .count { color: var(--muted); }
 .sources .allow { min-height: 30px; padding: 4px 12px; }
 .server-detail { grid-column: 1 / -1; margin: 0 0 8px 18px; font-size: 13px; color: var(--muted); }

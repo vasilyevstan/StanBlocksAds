@@ -279,13 +279,15 @@ try {
     const detail = await waitPanel((v) => v.detail, "server details").then(() => panelEval(`(() => {
       const li = document.querySelector('#blocked li[data-host="ads.test"]');
       return { expanded: li.querySelector(".server").getAttribute("aria-expanded"), text: li.querySelector(".server-detail").textContent,
-        link: li.querySelector(".server-detail a")?.href, focus: document.activeElement === li.querySelector(".server") };
+        link: li.querySelector(".server-detail a")?.href, linkText: li.querySelector(".server-detail a")?.textContent,
+        focus: document.activeElement === li.querySelector(".server") };
     })()`));
     assert.equal(detail.expanded, "true");
-    assert.match(detail.text, /^Run by Example Ads Ltd, based in Estonia\.Category: Advertising\. Shows ads/);
+    assert.match(detail.text, /^Run by Example Ads Ltd \(Estonia\)\.Category: Advertising\. Shows ads/);
     assert.match(detail.text, /Blocked files\/pixel\.png/);
     assert.match(detail.text, /Allow lets ads\.test load on news\.test only\./);
     assert.equal(detail.link, "https://ads.test/privacy");
+    assert.equal(detail.linkText, "Example Ads Ltd privacy policy (opens in a new tab)");
     await panelEval(`document.querySelector('#blocked li[data-host="ads.test"] .server').click()`);
 
     // The reported bug: after a cross-site navigation the panel showed "Counts unavailable".
@@ -352,11 +354,15 @@ try {
     // Settings, open in another tab without unsaved edits, shows the panel's change immediately.
     await setup.getByRole("link", { name: "My rules" }).click();
     await setup.waitForFunction(() => document.querySelector("#allowed").textContent.startsWith("Allowed on othernews.test: ads.test"));
-    await panelEval(`document.querySelector("#undo").click()`);
-    await waitPanel((v) => v.status.startsWith("Last saved change undone"), "allow undo");
+    // The panel keeps what was allowed here, with Block again; focus waits on Undo after Allow.
+    assert.deepEqual(await panelEval(`({ text: document.querySelector("#allowed-here").textContent,
+      hidden: document.querySelector("#allowed-box").hidden, focus: document.activeElement?.id })`),
+    { text: "ads.test · Example Ad ServerBlock again", hidden: false, focus: "undo" });
+    await afterLoad(site, () => panelEval(`document.querySelector('#allowed-here button[aria-label="Block ads.test again on othernews.test"]').click(), true`));
+    assert.equal(await loaded(site), false, "Block again blocks the source again");
+    await waitPanel((v) => v.status.startsWith("ads.test is blocked again."), "block again");
+    assert.equal(await panelEval(`document.querySelector("#allowed-box").hidden`), true);
     await setup.waitForFunction(() => document.querySelector("#allowed").textContent.startsWith("None."));
-    await afterLoad(site, () => site.reload());
-    assert.equal(await loaded(site), false, "undo blocks the source again");
 
     // Site switch: off pauses blocking for this site only, on restores it.
     await afterLoad(site, () => panelEval(`document.querySelector("#site-switch").click(), true`));
@@ -379,7 +385,8 @@ try {
     const resume = '#off-sites button[aria-label="Turn blocking back on: othernews.test"]';
     await setup.waitForSelector(resume, { state: "attached" });
     await setup.evaluate((selector) => document.querySelector(selector).click(), resume);
-    await setup.waitForFunction(() => document.querySelector("#paused-status").textContent.startsWith("Blocking is on again for othernews.test"));
+    await setup.waitForFunction(() => document.querySelector("#rules-announce").textContent.startsWith("Blocking is on again for othernews.test"));
+    assert.equal(await setup.locator("#paused-status").isVisible(), false, "the row says it; the status line is for screen readers");
     await waitPanel((v) => v.checked === "true", "panel follows a resume from Settings");
     assert.doesNotMatch(await worker.evaluate((id) => chrome.action.getTitle({ tabId: id }), siteTab), /Paused/);
     await afterLoad(site, () => site.reload());
@@ -443,7 +450,7 @@ try {
     await site.reload();
     await site.waitForFunction(() => getComputedStyle(document.querySelector(".ad-slot")).display === "none");
     await browserSession.detach();
-    console.log("PASS real side panel with site access: live counts after navigation and worker restart, server details, allow/undo, site switch, Settings sync, resume and undo, hidden sections peek/show/hide, tab guard");
+    console.log("PASS real side panel with site access: live counts after navigation and worker restart, server details, allow, allowed list and Block again, site switch, Settings sync, resume and undo, hidden sections peek/show/hide, tab guard");
   } finally {
     await live.close();
   }
@@ -665,7 +672,8 @@ try {
   await nearby.close();
   await extensionPage.fill("#rules", "||bad.test^$unknown");
   await extensionPage.click("#save-rules");
-  await extensionPage.waitForFunction(() => document.querySelector("#rule-status").textContent.includes("not saved"));
+  await extensionPage.waitForFunction(() => document.querySelector("#rule-status").textContent ===
+    "Rules not saved. Line 1 isn’t supported: ||bad.test^$unknown. It uses an option StanBlocksAds can’t apply.");
   assert.match(await extensionPage.evaluate(async () => (await chrome.storage.local.get("settings")).settings.customFilters),
     /private-fixture\.test/);
   await extensionPage.fill("#rules", "");
@@ -698,12 +706,25 @@ try {
   await secondSettings.close();
   await saveElsewhere("");
   await extensionPage.waitForFunction(() => document.querySelector("#rules").value === "");
+  await extensionPage.fill("#rules", "||discard.test^");
+  await extensionPage.click("#discard-rules");
+  assert.equal(await extensionPage.inputValue("#rules"), "");
+  assert.equal(await extensionPage.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Undo discarding your changes");
+  await extensionPage.getByRole("button", { name: "Undo discarding your changes" }).click();
+  assert.equal(await extensionPage.inputValue("#rules"), "||discard.test^");
+  assert.equal(await extensionPage.textContent("#editor-state"), "Unsaved changes");
+  await extensionPage.click("#discard-rules");
 
   // My rules in Simple mode: add a rule in plain words, refuse duplicates, remove and undo in place.
+  await extensionPage.check('input[name="kind"][value="prefix"]');
   await extensionPage.check('#mode input[value="simple"]');
   await extensionPage.locator("#editor-box").waitFor({ state: "hidden" });
+  assert.equal(await extensionPage.isChecked('input[name="kind"][value="block"]'), true, "an Advanced-only kind resets in Simple");
   await extensionPage.fill("#server", "not a site");
-  assert.match(await extensionPage.textContent("#add-error"), /is not a web address\. Type it like popads\.net\./);
+  assert.equal(await extensionPage.textContent("#add-error"), "", "no error while typing");
+  await extensionPage.locator("#server").press("Tab");
+  assert.equal(await extensionPage.textContent("#add-error"), "“not a site” is not a web address. Type it like popads.net.");
+  assert.equal(await extensionPage.getAttribute("#server", "aria-invalid"), "true");
   assert.ok(await extensionPage.locator("#add-button").isDisabled());
   await extensionPage.fill("#server", "https://popads.test/banner?id=1");
   assert.equal(await extensionPage.textContent("#add-preview"), "Blocks everything from popads.test and its subdomains, on every site.");
@@ -711,13 +732,15 @@ try {
   await extensionPage.locator("#add-done li", { hasText: "Added: Blocked everywhere: popads.test." }).waitFor();
   assert.equal(await savedFilters(), "||popads.test^");
   assert.match(await extensionPage.textContent("#blocked-by-you"), /^Blocked everywhere: popads\.test/);
+  // Already blocked: said before the click, and Add stays off.
   await extensionPage.fill("#server", "popads.test");
-  await extensionPage.click("#add-button");
-  await extensionPage.waitForFunction(() => document.querySelector("#add-error").textContent === "popads.test is already blocked everywhere.");
+  await extensionPage.waitForFunction(() => document.querySelector("#add-preview").textContent === "popads.test is already blocked everywhere.");
+  assert.ok(await extensionPage.locator("#add-button").isDisabled());
   await extensionPage.fill("#server", "adserver.test");
-  await extensionPage.click("#add-button");
-  await extensionPage.waitForFunction(() => document.querySelector("#add-error").textContent ===
-    "adserver.test is already blocked everywhere by EasyList. Nothing to add.");
+  await extensionPage.waitForFunction(() => document.querySelector("#add-preview").textContent ===
+    "adserver.test is already blocked everywhere by your filter lists (EasyList). Nothing to add.");
+  assert.ok(await extensionPage.locator("#add-button").isDisabled());
+  await extensionPage.fill("#server", "");
   assert.equal(await savedFilters(), "||popads.test^", "refused additions change nothing");
   await extensionPage.getByRole("button", { name: "Stop blocking: popads.test" }).click();
   await extensionPage.locator("#blocked-by-you li.done", { hasText: "popads.test is no longer blocked by you." }).waitFor();
@@ -725,6 +748,7 @@ try {
   await extensionPage.getByRole("button", { name: /^Undo: popads\.test is no longer blocked/ }).click();
   await extensionPage.getByRole("button", { name: "Stop blocking: popads.test" }).waitFor();
   assert.equal(await extensionPage.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Stop blocking: popads.test");
+  assert.equal(await extensionPage.textContent("#rules-announce"), "Undone. popads.test is back as it was.");
   assert.equal(await savedFilters(), "||popads.test^");
   await extensionPage.getByRole("button", { name: "Undo: Added: Blocked everywhere: popads.test." }).click();
   await extensionPage.waitForFunction(async () => (await chrome.storage.local.get("settings")).settings.customFilters === "");

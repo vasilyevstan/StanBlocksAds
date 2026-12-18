@@ -82,6 +82,7 @@
       <ul id="shown" class="rules" aria-labelledby="shown-title"></ul></div>
     <div id="other-rules" class="row" data-simple hidden><p id="other-text"></p><button class="quiet" data-reveal="rules">Show them in Advanced</button></div>
     <p class="status" id="paused-status" role="status" hidden></p>
+    <p class="visually-hidden" id="rules-announce" role="status"></p>
     <form id="add-rule" class="add-rule" novalidate>
       <h3 id="add-title">Add a rule</h3>
       <p class="hint">It’s usually easier from the shield on the site itself.</p>
@@ -97,14 +98,14 @@
         <div id="field-server"><label for="server" id="server-label">Server or web address</label>
           <input id="server" autocomplete="off" spellcheck="false" inputmode="url" aria-describedby="server-hint add-error">
           <p id="server-hint" class="hint">For example popads.net. You can paste a full link.</p></div>
-        <div id="field-site" hidden><label for="site">On site</label>
+        <div id="field-site" hidden><label for="site" id="site-label">On site</label>
           <input id="site" autocomplete="off" spellcheck="false" inputmode="url" aria-describedby="site-hint add-error">
           <p id="site-hint" class="hint">Includes its subdomains.</p></div>
         <div id="field-selector" hidden><label for="selector">CSS selector</label>
           <input id="selector" autocomplete="off" spellcheck="false" placeholder=".sponsored" aria-describedby="add-error"></div>
       </div>
       <p id="add-preview" class="add-preview" aria-live="polite"></p>
-      <p id="add-error" class="status error" role="alert"></p>
+      <p id="add-error" class="status error" aria-live="polite"></p>
       <div class="actions"><button class="primary" id="add-button" type="submit" disabled>Add</button></div>
       <ul id="add-done" class="rules" aria-label="Added rules"></ul>
     </form>

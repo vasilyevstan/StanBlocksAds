@@ -74,6 +74,15 @@ export function addLine(text: string, line: string): string {
   return `${text}${text && !text.endsWith("\n") ? "\n" : ""}${line}`;
 }
 
+// Puts a removed line back where it was, so Undo doesn't move it.
+export function insertLine(text: string, line: string, at: number): string {
+  const lines = text ? text.split(/\r?\n/) : [];
+  if (at < 0 || lines.some((entry) => entry.trim() === line)) return addLine(text, line);
+  lines.splice(Math.min(at, lines.length), 0, line);
+  return lines.join("\n");
+}
+export const lineIndex = (text: string, line: string) => text.split(/\r?\n/).findIndex((entry) => entry.trim() === line);
+
 // "popads.net", "www.popads.net/x" or "https://popads.net/x?y" all name the server popads.net or www.popads.net.
 export function hostFromInput(input: string): string {
   let text = input.trim().toLowerCase();

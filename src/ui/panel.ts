@@ -2,7 +2,7 @@ import { convertFilters, networkPath, networkPathHelp } from "../shared/filters.
 import { domainMatches, getSettings, pausedEntry, saveSettings, siteExcluded, type Settings } from "../shared/settings.js";
 import { countBlocks, sortBlocks, type BlockedHost, type BlockedSource, type Group, type HiddenSection, type ListInfo, type SortedBlocks } from "../shared/stats.js";
 import { blockedWhat, categoryPhrases, describeHost, oftenNeeded, type Entities, type HostInfo } from "../shared/entities.js";
-import { addLine, removeLine } from "../shared/my-rules.js";
+import { addLine, readRules, removeLine, type RuleItem } from "../shared/my-rules.js";
 import { toolbarTitle } from "../shared/toolbar.js";
 import { tabChange } from "./tab-change.js";
 import { validUserSelector } from "./selectors.js";
@@ -194,15 +194,16 @@ function bold(text: string) {
   return element;
 }
 function hostName(host: string) {
-  // Let long server names wrap at dots, not mid-word.
-  return host.split(".").flatMap((part, i, parts) => i < parts.length - 1 ? [`${part}.`, document.createElement("wbr")] : [part]);
+  // A long server name may wrap once, before the site it belongs to: securepubads.g.⏎doubleclick.net.
+  const site = siteOf(host);
+  return host.length > site.length ? [host.slice(0, -site.length), document.createElement("wbr"), site] : [host];
 }
 
 function serverDetail(entry: BlockedHost, info: HostInfo | undefined, group: Group): HTMLElement[] {
   const parts: HTMLElement[] = [];
   if (info?.company) {
     const country = info.country && regions?.of(info.country);
-    parts.push(paragraph("Run by ", bold(info.company), country ? `, based in ${country}.` : "."));
+    parts.push(paragraph("Run by ", bold(info.company), country ? ` (${country}).` : "."));
   }
   if (info) {
     parts.push(paragraph(`Category: ${info.categoryName}. ${categoryPhrases[info.category] ?? ""}${
@@ -232,7 +233,7 @@ function serverDetail(entry: BlockedHost, info: HostInfo | undefined, group: Gro
     link.href = info.link;
     link.target = "_blank";
     link.rel = "noreferrer";
-    link.textContent = `More about ${info.company ?? info.tracker}`;
+    link.textContent = `${info.company ?? info.tracker} ${info.privacy ? "privacy policy" : "website"}`;
     const note = document.createElement("span");
     note.className = "visually-hidden";
     note.textContent = " (opens in a new tab)";
@@ -369,6 +370,7 @@ function renderSourceList(hosts: BlockedHost[]): void {
 }
 
 function renderBlocks(): void {
+  renderAllowed();
   const box = $("blocked");
   const stats = panelSettings?.controls.panelCount ?? true;
   box.hidden = !page || paused || (!stats && !allowRequested);
@@ -517,6 +519,44 @@ async function allowSource(host: string): Promise<void> {
     allowRequested = false;
     allowFrame = undefined;
     showStatus(`Allowed ${host} on ${hostname}. The page is reloading. Undo is here, and the rule is listed in Settings → My rules.`);
+    $("undo").focus();
+    await chrome.tabs.reload(tabId);
+  } catch (error) {
+    showStatus(error instanceof Error ? error.message : String(error), true);
+  }
+}
+
+// What the user allowed here stays listed, so it can be blocked again from the panel.
+function renderAllowed(): void {
+  const items = readRules(panelSettings?.customFilters ?? "").filter((item): item is RuleItem & { kind: "allow" } =>
+    item.kind === "allow" && (!item.site || domainMatches(hostname, item.site)));
+  $("allowed-box").hidden = !page || paused || !items.length;
+  $("allowed-here").replaceChildren(...items.map((item) => {
+    const info = names ? describeHost(names, item.host) : undefined;
+    const row = document.createElement("li");
+    const text = document.createElement("p");
+    text.append(...hostName(item.host), info ? ` · ${info.tracker}` : "", item.site ? "" : " · everywhere");
+    const button = document.createElement("button");
+    button.className = "allow";
+    button.textContent = "Block again";
+    button.disabled = !ready();
+    button.setAttribute("aria-label", `Block ${item.host} again${item.site ? ` on ${item.site}` : " everywhere"}`);
+    button.addEventListener("click", () => void blockAgain(item.line, item.host));
+    row.append(text, button);
+    return row;
+  }));
+}
+async function blockAgain(line: string, host: string): Promise<void> {
+  try {
+    if (!ready() || paused) return;
+    const old = await getSettings();
+    const filters = removeLine(old.customFilters, line);
+    if (filters === old.customFilters) return;
+    await saveSettings({ ...old, customFilters: filters });
+    previous = { kind: "network", before: old.customFilters, after: filters };
+    $("undo").removeAttribute("disabled");
+    showStatus(`${host} is blocked again. The page is reloading. Undo is here.`);
+    $("undo").focus();
     await chrome.tabs.reload(tabId);
   } catch (error) {
     showStatus(error instanceof Error ? error.message : String(error), true);
@@ -563,7 +603,7 @@ function renderHidden(): void {
   $("hidden-note").textContent = !cleanup ? "Page cleanup is off, so nothing is hidden. Turn it on in Settings → Protection."
     : !hidden ? "To list hidden sections, let StanBlocksAds access websites in Settings → Protection, then reload the page."
       : !rows.length ? "Nothing is hidden on this page."
-        : "Peek shows a section for a moment. Show again keeps it visible on this site.";
+        : "Peek outlines a section on the page until you press Peek again. Show again keeps it visible on this site.";
   $("hidden-list").replaceChildren(...(allHidden ? rows : rows.slice(0, 8)).map(sectionRow));
   $("more-hidden").hidden = rows.length <= 8;
   $("more-hidden").textContent = allHidden ? "Show fewer" : `Show all ${rows.length}`;

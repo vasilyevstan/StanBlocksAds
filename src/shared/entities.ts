@@ -6,8 +6,8 @@ import type { Group } from "./stats.js";
 export type Entities = {
   /** category id -> category name */
   c: Record<string, string>;
-  /** organization id -> [name, first sentence of its description, country code, privacy or website link] */
-  o: Record<string, [string, string, string, string]>;
+  /** organization id -> [name, first sentence of its description, country code, privacy or website link, 1 if privacy] */
+  o: Record<string, [string, string, string, string, number]>;
   /** tracker id -> [name, category id, organization id] */
   p: Record<string, [string, string, string]>;
   /** domain -> tracker id */
@@ -16,7 +16,7 @@ export type Entities = {
 
 export type HostInfo = {
   tracker: string; category: string; categoryName: string;
-  company?: string; about?: string; country?: string; link?: string;
+  company?: string; about?: string; country?: string; link?: string; privacy?: boolean;
 };
 
 type RawTrackerDb = {
@@ -44,7 +44,9 @@ export function compactTrackerDb(raw: RawTrackerDb): Entities {
   const o: Entities["o"] = {};
   for (const id of used) {
     const org = raw.organizations[id];
-    if (org) o[id] = [org.name, firstSentence(org.description), org.country ?? "", webLink(org.privacy_policy_url) || webLink(org.website_url)];
+    if (!org) continue;
+    const privacy = webLink(org.privacy_policy_url);
+    o[id] = [org.name, firstSentence(org.description), org.country ?? "", privacy || webLink(org.website_url), privacy ? 1 : 0];
   }
   const d: Entities["d"] = {};
   for (const [domain, id] of Object.entries(raw.domains)) if (p[id]) d[domain.toLowerCase()] = id;
@@ -62,7 +64,8 @@ export function describeHost(db: Entities, host: string): HostInfo | undefined {
     const org = db.o[orgId];
     return {
       tracker: name, category, categoryName: db.c[category] ?? category,
-      ...(org ? { company: org[0], about: org[1] || undefined, country: org[2] || undefined, link: org[3] || undefined } : {}),
+      ...(org ? { company: org[0], about: org[1] || undefined, country: org[2] || undefined, link: org[3] || undefined,
+        privacy: org[3] ? org[4] === 1 : undefined } : {}),
     };
   }
   return undefined;

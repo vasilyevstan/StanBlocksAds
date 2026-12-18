@@ -2,7 +2,7 @@ import { convertFilters, domain, type NetworkRule } from "../shared/filters.js";
 import { domainMatches, getSettings, pausedEntry, protection, saveSettings, type CustomCosmetic, type Preset, type Settings } from "../shared/settings.js";
 import { sources, subscriptionURL } from "../shared/sources.js";
 import { youtubeHosts } from "../shared/youtube.js";
-import { addLine, allowLine, blockingRule, blockLine, hostFromInput, readRules, removeLine, type RuleItem } from "../shared/my-rules.js";
+import { addLine, allowLine, blockingRule, blockLine, hostFromInput, insertLine, lineIndex, readRules, removeLine, type RuleItem } from "../shared/my-rules.js";
 import { describeHost, type Entities } from "../shared/entities.js";
 import { validUserSelector } from "./selectors.js";
 
@@ -204,7 +204,7 @@ type Row = {
   key: string; parts: (string | [string])[]; detail?: string; line?: string;
   action: string; label: string; run: () => Promise<Done | undefined>; edit?: () => Promise<void>;
 };
-type Done = { text: string; undo: () => Promise<void> };
+type Done = { text: string; undo: () => Promise<void>; undone?: string };
 // Actions done on this page, shown in place of their row with Undo until the page is left or the mode changes.
 const done = new Map<string, Done & { list: string; index: number }>();
 
@@ -260,8 +260,8 @@ function renderList(id: string, rows: Row[], empty: string) {
       try {
         const result = await row.run();
         if (result) {
-          done.set(row.key, { ...result, list: id, index: rows.indexOf(row) });
-          status("paused-status", result.text);
+          done.set(row.key, { undone: `${row.label} is back as it was.`, ...result, list: id, index: rows.indexOf(row) });
+          announce(result.text);
         }
         renderMyRules();
         $(id).querySelector<HTMLButtonElement>(`li[data-key="${CSS.escape(row.key)}"] button`)?.focus();
@@ -290,7 +290,7 @@ function renderList(id: string, rows: Row[], empty: string) {
       try {
         await entry.undo();
         done.delete(key);
-        status("paused-status", "Undone.");
+        announce(`Undone. ${entry.undone ?? ""}`.trim());
         renderMyRules();
         $(id).querySelector<HTMLButtonElement>(`li[data-key="${CSS.escape(key)}"] button:not([data-advanced])`)?.focus();
       } catch (error) {
@@ -337,14 +337,31 @@ function withoutHide(list: CustomCosmetic[], line: string) {
   const [item] = readRules(line);
   return item?.kind === "hide" ? list.filter((r) => !same(r, { hostname: item.site, selector: item.selector })) : list;
 }
-async function setPaused(site: string, paused: boolean) {
+// The row already shows what changed; screen readers hear it here. Errors stay visible in #paused-status.
+function announce(message: string) {
+  $("paused-status").hidden = true;
+  $("rules-announce").textContent = message;
+}
+async function removeRow(line: string, text: string): Promise<Done> {
+  const at = lineIndex((await getSettings()).customFilters, line);
+  await dropLine(line);
+  return { text, undo: () => restoreLine(line, at) };
+}
+function restoreLine(line: string, at: number) {
+  const hide = hideOf(line);
+  return changeRules((s) => ({ ...s, customFilters: insertLine(s.customFilters, line, at),
+    importedCosmetic: hide && !s.importedCosmetic.some((r) => same(r, hide)) ? [...s.importedCosmetic, hide] : s.importedCosmetic }),
+  (value) => insertLine(value, line, at));
+}
+const putAt = <T>(list: T[], item: T, at: number) => at < 0 ? [...list, item] : [...list.slice(0, at), item, ...list.slice(at)];
+async function setPaused(site: string, paused: boolean, at = -1) {
   if (!paused) {
     const result = await chrome.runtime.sendMessage({ type: "RESUME_SITE", site });
     if (!result?.ok) throw new Error(result?.error ?? "Could not change this site.");
     adopt(await getSettings());
     return renderRules();
   }
-  await changeRules((s) => ({ ...s, pausedSites: s.pausedSites.includes(site) ? s.pausedSites : [...s.pausedSites, site] }));
+  await changeRules((s) => ({ ...s, pausedSites: s.pausedSites.includes(site) ? s.pausedSites : putAt(s.pausedSites, site, at) }));
 }
 
 function selectLine(line: string) {
@@ -364,33 +381,27 @@ function renderMyRules() {
   const items = readRules(settings.customFilters).reverse();
   const lineRow = (item: RuleItem, row: Omit<Row, "key" | "line" | "edit">): Row =>
     ({ ...row, key: `line:${item.line}`, line: item.line, edit: async () => selectLine(item.line) });
-  const back = (line: string, text: string): Done => ({ text, undo: () => putLine(line, hideOf(line)) });
 
   renderList("off-sites", [
     ...[...settings.pausedSites].reverse().map((site): Row => ({
       key: `paused:${site}`, parts: [[site], " · Turned off from the shield"], label: site,
       action: "Turn blocking back on", run: async () => {
+        const at = settings.pausedSites.indexOf(site);
         await setPaused(site, false);
-        return { text: `Blocking is on again for ${site}. Reload its open pages to see it.`, undo: () => setPaused(site, true) };
+        return { text: `Blocking is on again for ${site}. Reload its open pages to see it.`, undo: () => setPaused(site, true, at) };
       },
     })),
     ...items.flatMap((item) => item.kind === "off" || item.kind === "off-page" ? [lineRow(item, {
       parts: item.kind === "off" ? [[item.site], " · Turned off by a rule"] : [[item.url], " · This page only"],
       label: item.kind === "off" ? item.site : item.url, action: "Turn blocking back on",
-      run: async () => {
-        await dropLine(item.line);
-        return back(item.line, `Blocking is on again for ${item.kind === "off" ? item.site : item.url}. Reload its open pages to see it.`);
-      },
+      run: () => removeRow(item.line, `Blocking is on again for ${item.kind === "off" ? item.site : item.url}. Reload its open pages to see it.`),
     })] : []),
   ], "Blocking is on everywhere. To turn it off for one site, open it, click the shield and use the switch.");
 
   renderList("allowed", items.flatMap((item) => item.kind === "allow" ? [lineRow(item, {
     parts: item.site ? ["Allowed on ", [item.site], ": ", [item.host], company(item.host)] : ["Allowed everywhere: ", [item.host], company(item.host)],
     label: item.site ? `${item.host} on ${item.site}` : item.host, action: "Block again",
-    run: async () => {
-      await dropLine(item.line);
-      return back(item.line, `${item.host} is blocked again${item.site ? ` on ${item.site}` : ""}.`);
-    },
+    run: () => removeRow(item.line, `${item.host} is blocked again${item.site ? ` on ${item.site}` : ""}.`),
   })] : []), "None. If a site is missing something, click the shield there and choose Allow next to the server it needs.");
 
   renderList("blocked-by-you", items.flatMap((item) => {
@@ -403,10 +414,7 @@ function renderMyRules() {
         : ["Blocked everywhere: ", [where], company(item.host)];
     return [lineRow(item, {
       parts, label: item.site ? `${where} on ${item.site}` : where, action: "Stop blocking",
-      run: async () => {
-        await dropLine(item.line);
-        return back(item.line, `${where} is no longer blocked by you. Your lists may still block it.`);
-      },
+      run: () => removeRow(item.line, `${where} is no longer blocked by you. Your lists may still block it.`),
     })];
   }), "None. Use the shield on a site to block where an ad comes from, or add a rule below.");
 
@@ -419,18 +427,16 @@ function renderMyRules() {
     const name = sectionName(rule, onSite.length > 1 ? `${onSite.findIndex((h) => h === hides[i]) + 1} of ${onSite.length} on this site` : "");
     const common = { parts: ["Hidden on ", [rule.hostname], ": ", name] as Row["parts"], label: `${name} on ${rule.hostname}`, action: "Show again" };
     if (item) {
-      return lineRow(item, { ...common, run: async () => {
-        await dropLine(item.line);
-        return back(item.line, `Showing ${name} again on ${rule.hostname}.`);
-      } });
+      return lineRow(item, { ...common, run: () => removeRow(item.line, `Showing ${name} again on ${rule.hostname}.`) });
     }
     const picked = rule as CustomCosmetic;
     return {
       ...common, key: `picked:${rule.hostname}:${rule.selector}`, line: `${rule.hostname}##${rule.selector}`,
       run: async () => {
+        const at = settings.customCosmetic.findIndex((r) => same(r, picked));
         await changeRules((s) => ({ ...s, customCosmetic: s.customCosmetic.filter((r) => !same(r, picked)) }));
         return { text: `Showing ${name} again on ${rule.hostname}.`, undo: () => changeRules((s) => ({ ...s,
-          customCosmetic: s.customCosmetic.some((r) => same(r, picked)) ? s.customCosmetic : [...s.customCosmetic, picked] })) };
+          customCosmetic: s.customCosmetic.some((r) => same(r, picked)) ? s.customCosmetic : putAt(s.customCosmetic, picked, at) })) };
       },
       // Picked hides move into the rule text first, so the editor can change them.
       edit: async () => {
@@ -444,13 +450,13 @@ function renderMyRules() {
     };
   }), "None. To hide an ad, right-click it on the website and choose Block this ad…");
 
-  const shown = items.flatMap((item) => item.kind === "show" ? [lineRow(item, {
-    parts: ["Shown on ", [item.site], `: ${sectionName(item, "a section")}`], label: `${sectionName(item, "a section")} on ${item.site}`,
-    action: "Hide again", run: async () => {
-      await dropLine(item.line);
-      return back(item.line, `Hiding it again on ${item.site}.`);
-    },
-  })] : []);
+  const showItems = items.filter((item): item is RuleItem & { kind: "show" } => item.kind === "show");
+  const shown = showItems.map((item) => {
+    const onSite = showItems.filter((other) => other.site === item.site);
+    const name = sectionName(item, onSite.length > 1 ? `${onSite.indexOf(item) + 1} of ${onSite.length} on this site` : "");
+    return lineRow(item, { parts: ["Shown on ", [item.site], `: ${name}`], label: `${name} on ${item.site}`,
+      action: "Hide again", run: () => removeRow(item.line, `Hiding it again on ${item.site}.`) });
+  });
   $("shown-box").hidden = !shown.length && ![...done.values()].some((entry) => entry.list === "shown");
   renderList("shown", shown, "None.");
 
@@ -514,8 +520,13 @@ chrome.storage.onChanged.addListener((changes, area) => {
 type Addition = { preview: string; button: string; added: string; apply: () => Promise<void>; undo: () => Promise<void> };
 const addForm = $<HTMLFormElement>("add-rule");
 const kind = () => (addForm.elements.namedItem("kind") as RadioNodeList).value;
+// Errors name the field they belong to, so one shows only once the person has left that field.
+type FieldError = Error & { field?: string };
+const fieldError = (field: string, message: string): FieldError => Object.assign(new Error(message), { field });
 function siteFrom(id: string) {
-  return hostFromInput(control(id).value);
+  const value = control(id).value;
+  if (id === "site" && !value.trim()) throw fieldError(id, "Enter the site, such as www.rimi.ee.");
+  try { return hostFromInput(value); } catch (error) { throw fieldError(id, errorText(error)); }
 }
 function webAddress(input: string): URL {
   let url: URL;
@@ -549,7 +560,7 @@ function readAddition(): Addition {
   if (mode === "hide") {
     const site = siteFrom("site");
     const selector = control("selector").value.trim();
-    if (!validUserSelector(selector)) throw new Error("Enter a CSS selector for one part of the page, such as .sponsored.");
+    if (!validUserSelector(selector)) throw fieldError("selector", "Enter a CSS selector for one part of the page, such as .sponsored.");
     const line = `${site}##${selector}`;
     return { preview: `Hides sections matching ${selector} on ${site} and its subdomains.`, button: `Hide on ${site}`,
       added: `Hidden on ${site}: ${selector}.`, undo: () => dropLine(line),
@@ -559,7 +570,8 @@ function readAddition(): Addition {
         await putLine(line, { hostname: site, selector });
       } };
   }
-  const url = webAddress(control("server").value);
+  let url: URL;
+  try { url = webAddress(control("server").value); } catch (error) { throw fieldError("server", errorText(error)); }
   const line = mode === "page" ? `@@|${url.href}|$document,match-case` : `|${url.href}`;
   return mode === "page"
     ? { preview: `Nothing is blocked or hidden on this exact page: ${url.href}`, button: "Allow this page",
@@ -574,7 +586,7 @@ async function blockedByLists(server: string): Promise<string | undefined> {
   const build = await report;
   for (const id of await chrome.declarativeNetRequest.getEnabledRulesets()) {
     if (!listRules.has(id)) listRules.set(id, fetch(`rules/${id}.json`).then((r) => r.json()).catch(() => []));
-    if (blockingRule(await listRules.get(id)!, server)) return build.lists.find((list) => list.id === id)?.title ?? sources[id]?.[0] ?? id;
+    if (blockingRule(await listRules.get(id)!, server)) return `your filter lists (${build.lists.find((list) => list.id === id)?.title ?? sources[id]?.[0] ?? id})`;
   }
   const own = new Set(lines(settings.customFilters));
   const dynamic = (await chrome.declarativeNetRequest.getDynamicRules()).filter((rule) => rule.id >= 200000);
@@ -611,50 +623,80 @@ async function duplicate(mode: string): Promise<string | undefined> {
   return undefined;
 }
 
+const touched = new Set<string>();
+let checking = 0;
 function updateAddForm() {
   const mode = kind();
+  $("site-label").textContent = mode === "allow" ? "On site" : "Site";
   $("field-server").hidden = mode === "off" || mode === "hide";
   $("field-site").hidden = !["allow", "off", "hide"].includes(mode);
   $("field-selector").hidden = mode !== "hide";
   $("server-label").textContent = mode === "allow" ? "Server" : mode === "page" || mode === "prefix" ? "Web address" : "Server or web address";
   $("server-hint").textContent = mode === "page" || mode === "prefix"
     ? "Paste the full address, starting with https://" : "For example popads.net. You can paste a full link.";
-  const filled = [...addForm.querySelectorAll<HTMLInputElement>("input:not([type=radio])")]
-    .some((input) => !input.closest("[hidden]") && input.value.trim());
   let addition: Addition | undefined;
-  let problem = "";
-  try { addition = readAddition(); } catch (error) { problem = errorText(error); }
+  let problem: FieldError | undefined;
+  try { addition = readAddition(); } catch (error) { problem = error as FieldError; }
+  const shown = problem?.field && touched.has(problem.field) ? problem : undefined;
   $("add-preview").textContent = addition?.preview ?? "";
-  $("add-error").textContent = filled ? problem : "";
+  if ($("add-error").textContent !== (shown ? errorText(shown) : "")) $("add-error").textContent = shown ? errorText(shown) : "";
   for (const input of addForm.querySelectorAll<HTMLInputElement>("input:not([type=radio])")) {
-    input.toggleAttribute("aria-invalid", Boolean(filled && problem && input.value.trim()));
+    if (shown?.field === input.id) input.setAttribute("aria-invalid", "true");
+    else input.removeAttribute("aria-invalid");
   }
   $("add-button").textContent = addition?.button ?? "Add";
   $<HTMLButtonElement>("add-button").disabled = !addition;
+  // Say "already blocked" before the click, not after.
+  const check = ++checking;
+  if (addition) {
+    void duplicate(mode).then((repeat) => {
+      if (check !== checking || !repeat) return;
+      $("add-preview").textContent = repeat;
+      $<HTMLButtonElement>("add-button").disabled = true;
+    }).catch(() => undefined);
+  }
 }
 addForm.addEventListener("input", updateAddForm);
 addForm.addEventListener("change", updateAddForm);
+addForm.addEventListener("focusout", (event) => {
+  const input = event.target;
+  if (input instanceof HTMLInputElement && input.type !== "radio" && input.value.trim()) {
+    touched.add(input.id);
+    updateAddForm();
+  }
+});
+addForm.addEventListener("keydown", (event) => {
+  const input = event.target;
+  if (event.key === "Enter" && input instanceof HTMLInputElement && input.type !== "radio" && $<HTMLButtonElement>("add-button").disabled) {
+    event.preventDefault();
+    touched.add(input.id);
+    updateAddForm();
+  }
+});
 addForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = $<HTMLButtonElement>("add-button");
   button.disabled = true;
+  let repeat: string | undefined;
   try {
     const addition = readAddition();
-    const repeat = await duplicate(kind());
+    repeat = await duplicate(kind());
     if (repeat) {
-      $("add-error").textContent = repeat;
+      $("add-preview").textContent = repeat;
       return;
     }
     await addition.apply();
     for (const input of addForm.querySelectorAll<HTMLInputElement>("input:not([type=radio])")) input.value = "";
-    done.set(`added:${Date.now()}`, { text: `Added: ${addition.added}`, undo: addition.undo, list: "add-done", index: 0 });
+    touched.clear();
+    done.set(`added:${Date.now()}`, { text: `Added: ${addition.added}`, undo: addition.undo, undone: "The rule you added is removed.",
+      list: "add-done", index: 0 });
     renderAdded();
     updateAddForm();
     $("add-done").querySelector<HTMLButtonElement>("button")?.focus();
   } catch (error) {
     $("add-error").textContent = errorText(error);
   } finally {
-    button.disabled = !$("add-preview").textContent;
+    button.disabled = Boolean(repeat) || !$("add-preview").textContent;
   }
 });
 function renderAdded() {
@@ -719,9 +761,26 @@ $("save").addEventListener("click", async () => {
 });
 
 // Check and Save share one validation so Check never approves what Save rejects.
+const reasonWords: Record<string, string> = {
+  unsupported_cosmetic: "Script rules (##+js) and advanced hiding such as :has-text aren’t supported.",
+  unsupported_modifier: "It uses an option StanBlocksAds can’t apply.",
+  unsupported_option: "It uses an option StanBlocksAds can’t apply.",
+  unsupported_regex: "This kind of /pattern/ isn’t supported.",
+  unsupported_host_wildcard: "Wildcards in a site name aren’t supported.",
+  conflicting_resource_options: "Its file types contradict each other.",
+  non_ascii_filter: "Write non-English addresses in their xn-- form.",
+  unsafe_page_block: "It would block whole pages.",
+  empty_pattern: "It doesn’t say what to block.",
+};
 function rulesProblem(conversion: ReturnType<typeof convertFilters>): string | undefined {
   if (conversion.lineErrors.length) {
-    return `Correct unsupported lines: ${conversion.lineErrors.slice(0, 5).map((error) => `${error.reason}: ${error.line}`).join(" | ")}`;
+    const all = text("rules").value.split(/\r?\n/);
+    const listed = conversion.lineErrors.slice(0, 3).map((error) => {
+      const number = all.indexOf(error.line) + 1;
+      return `${number ? `Line ${number}` : "A line"} isn’t supported: ${error.line.trim()}. ${reasonWords[error.reason] ?? ""}`.trim();
+    });
+    const more = conversion.lineErrors.length - listed.length;
+    return `${listed.join(" ")}${more > 0 ? ` ${more} more ${more === 1 ? "line isn’t" : "lines aren’t"} supported.` : ""}`;
   }
   if (conversion.cosmetic.some((rule) => !rule.include.length || rule.exclude.length)) {
     return "Name the site in hiding rules, such as news.example##.ad (hide) or news.example#@#.ad (show again). Exclusions with ~ are not supported here.";
@@ -736,7 +795,7 @@ $("preview-rules").addEventListener("click", () => {
   const conversion = convertFilters(($("rules") as HTMLTextAreaElement).value);
   const problem = rulesProblem(conversion);
   if (problem) return status("rule-status", `These rules cannot be saved yet. ${problem}`, true);
-  const unsupported = Object.entries(conversion.skipped).map(([reason, count]) => `${reason}: ${count}`).join(", ");
+  const unsupported = Object.entries(conversion.skipped).map(([reason, count]) => `${reason.replace(/_/g, " ")}: ${count}`).join(", ");
   status("rule-status", `${conversion.network.length} network and ${conversion.cosmetic.length} cosmetic rules parsed.${unsupported ? ` Not imported: ${unsupported}.` : ""}`);
 });
 
@@ -819,9 +878,24 @@ control("import").onchange = async () => {
   control("import").value = "";
 };
 $("discard-rules").onclick = () => {
+  const draft = { rules: text("rules").value, disabled: text("disabled").value, only: text("only").value };
   rulesDirty = false;
   renderRules();
   status("rule-status", "Unsaved changes discarded.");
+  const undo = document.createElement("button");
+  undo.type = "button";
+  undo.className = "quiet";
+  undo.textContent = "Undo";
+  undo.setAttribute("aria-label", "Undo discarding your changes");
+  undo.onclick = () => {
+    text("rules").value = draft.rules;
+    text("disabled").value = draft.disabled;
+    text("only").value = draft.only;
+    markRulesChanged();
+    text("rules").focus();
+  };
+  $("rule-status").append(" ", undo);
+  undo.focus();
 };
 
 // --- Simple and Advanced ----------------------------------------------------------
@@ -834,6 +908,12 @@ async function setMode(mode: Settings["mode"]) {
   if (settings.mode === mode) return;
   applyMode(mode);
   done.clear();
+  $("paused-status").hidden = true;
+  if (mode === "simple" && ["hide", "page", "prefix"].includes(kind())) {
+    addForm.querySelector<HTMLInputElement>('input[name="kind"][value="block"]')!.checked = true;
+    touched.clear();
+    updateAddForm();
+  }
   renderMyRules();
   renderAdded();
   $("mode-status").textContent = mode === "advanced" ? "Advanced settings shown." : "Simple settings shown.";

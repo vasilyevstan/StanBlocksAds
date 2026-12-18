@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS, getSettings, pausedEntry, protection, siteExcluded } from "../../src/shared/settings.js";
 import { blockedHosts, recordBlock, type BlockLog } from "../../src/shared/stats.js";
 import { blockedWhat, compactTrackerDb, describeHost } from "../../src/shared/entities.js";
-import { addLine, blockingRule, hostFromInput, readRules, removeLine } from "../../src/shared/my-rules.js";
+import { addLine, blockingRule, hostFromInput, insertLine, readRules, removeLine } from "../../src/shared/my-rules.js";
 import { convertFilters } from "../../src/shared/filters.js";
 import { toolbarTitle } from "../../src/shared/toolbar.js";
 import { youtubeEnabled } from "../../src/shared/youtube.js";
@@ -107,7 +107,8 @@ describe("blocked server descriptions", () => {
 
   it("keeps only referenced companies, safe web links and the first sentence", () => {
     expect(Object.keys(db.o)).toEqual(["big"]);
-    expect(db.o.big).toEqual(["Big Ads", "Big Ads runs a large ad exchange.", "US", "https://big.example/"]);
+    expect(db.o.big).toEqual(["Big Ads", "Big Ads runs a large ad exchange.", "US", "https://big.example/", 0]);
+    expect(describeHost(db, "big.example")).toMatchObject({ link: "https://big.example/", privacy: false });
     expect(db.d["gone.example"]).toBeUndefined();
   });
 
@@ -168,6 +169,14 @@ describe("my rules in plain words", () => {
     expect(removeLine(text, "||absent.test^")).toBe(text);
     expect(addLine("a", "b")).toBe("a\nb");
     expect(addLine("a\nb\n", "b")).toBe("a\nb\n");
+  });
+
+  it("puts an undone line back in its place", () => {
+    const before = "a\nb\nc";
+    expect(insertLine(removeLine(before, "b"), "b", 1)).toBe(before);
+    expect(insertLine("a", "b", 9)).toBe("a\nb");
+    expect(insertLine("a\nb", "b", 0)).toBe("a\nb");
+    expect(insertLine("", "b", 0)).toBe("b");
   });
 
   it("accepts an address the way people type it and explains a mistake without code words", () => {
