@@ -6,13 +6,38 @@ import { setTimeout as delay } from "node:timers/promises";
 import { join, resolve } from "node:path";
 import { chromium } from "playwright";
 import { benchmark, fixtureResponse, localResources } from "./benchmark.mjs";
+import { compactTrackerDb } from "../src/shared/entities.ts";
+import { convertFilters, indexCosmetics, packNetworkRules, safeNetworkRules } from "../src/shared/filters.ts";
 
 const scratchRoot = tmpdir();
 await mkdir(scratchRoot, { recursive: true });
 const scratch = await mkdtemp(join(scratchRoot, "e2e-"));
 const extensionPath = join(scratch, "extension");
+// A build from the real lists lacks the synthetic servers and owners some checks
+// use. Add the fixture ones to each test copy only, converted like the build does.
+const realLists = !JSON.parse(await readFile(resolve("dist/report.json"), "utf8")).fixtures;
+async function copyBuild(dir) {
+  await cp(resolve("dist"), dir, { recursive: true });
+  if (!realLists) return;
+  const readJson = async (path) => JSON.parse(await readFile(join(dir, path), "utf8"));
+  const entities = await readJson("data/entities.json");
+  const extra = compactTrackerDb(JSON.parse(await readFile(resolve("test/fixtures/trackerdb.json"), "utf8")));
+  for (const key of Object.keys(extra)) entities[key] = { ...entities[key], ...extra[key] };
+  await writeFile(join(dir, "data/entities.json"), JSON.stringify(entities));
+  const notifications = await readFile(resolve("test/fixtures/notifications.txt"), "utf8");
+  for (const [id, text] of [["ads", "||adserver.test^"], ["notifications", notifications]]) {
+    const rules = await readJson(`rules/${id}.json`);
+    const conversion = convertFilters(text, rules.length + 1);
+    rules.push(...packNetworkRules(safeNetworkRules(conversion)).map((rule, i) => ({ ...rule, id: rules.length + i + 1 })));
+    await writeFile(join(dir, `rules/${id}.json`), JSON.stringify(rules));
+    if (!conversion.cosmetic.length) continue;
+    const index = await readJson(`rules/${id}-cosmetics.json`);
+    for (const [key, list] of Object.entries(indexCosmetics(conversion.cosmetic))) index[key] = [...(index[key] ?? []), ...list];
+    await writeFile(join(dir, `rules/${id}-cosmetics.json`), JSON.stringify(index));
+  }
+}
 const profile = join(scratch, "profile");
-await cp(resolve("dist"), extensionPath, { recursive: true });
+await copyBuild(extensionPath);
 await mkdir(profile, { recursive: true });
 const manifestPath = join(extensionPath, "manifest.json");
 const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
@@ -112,7 +137,7 @@ function committedImageLoads(target) {
 
 try {
   const original = join(scratch, "unmodified");
-  await cp(resolve("dist"), original, { recursive: true });
+  await copyBuild(original);
   const restricted = await chromium.launchPersistentContext(join(scratch, "no-grant"), {
     channel: "chromium", headless: true, args: [
       `--disable-extensions-except=${original}`, `--load-extension=${original}`, "--enable-unsafe-extension-debugging",
@@ -187,7 +212,7 @@ try {
   // Release permissions plus granted site access (what Settings asks for), no feedback permission:
   // the real side panel must show live counts without another click after any navigation.
   const releaseDir = join(scratch, "release");
-  await cp(resolve("dist"), releaseDir, { recursive: true });
+  await copyBuild(releaseDir);
   const releaseManifest = JSON.parse(await readFile(join(releaseDir, "manifest.json"), "utf8"));
   releaseManifest.host_permissions = releaseManifest.optional_host_permissions;
   delete releaseManifest.optional_host_permissions;
