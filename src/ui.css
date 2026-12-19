@@ -257,11 +257,12 @@ body[data-mode="simple"] [data-advanced], body[data-mode="advanced"] [data-simpl
 #editor-box h3 { margin: 0; }
 #editor-box label[for] { display: block; margin: 14px 0 5px; }
 #editor-state { font-size: 13px; color: #ffdaaa; }
-.settings footer .made { margin-left: auto; }
+/* The copyright line, with version and build time, takes the last row of its own. */
+.settings footer .made { flex-basis: 100%; order: 1; }
+[data-release] time { white-space: nowrap; }
 @media (max-width: 620px) {
   .settings header .mode { position: absolute; top: 14px; right: 16px; }
   .settings header { position: relative; }
-  .settings footer .made { margin-left: 0; }
 }
 @media (max-width: 410px) {
   .rule { grid-template-columns: 1fr; }

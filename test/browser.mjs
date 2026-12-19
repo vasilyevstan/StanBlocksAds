@@ -36,6 +36,20 @@ async function copyBuild(dir) {
     await writeFile(join(dir, `rules/${id}-cosmetics.json`), JSON.stringify(index));
   }
 }
+// The copyright line names the installed version and when this copy was built: the moment in report.json.
+async function assertRelease(page, scope) {
+  await page.locator(`${scope} [data-release] time`).waitFor({ state: "attached" });
+  const seen = await page.evaluate(async (scope) => ({
+    text: document.querySelector(`${scope} [data-release]`).closest("p").textContent,
+    time: document.querySelector(`${scope} [data-release] time`).dateTime,
+    year: document.querySelector(`${scope} [data-build-year]`).textContent,
+    version: chrome.runtime.getManifest().version,
+    built: (await (await fetch("report.json")).json()).generatedAt,
+  }), scope);
+  assert.equal(seen.time, seen.built, `${scope}: the footer time is this build's`);
+  assert.equal(seen.year, String(new Date(seen.built).getUTCFullYear()));
+  assert.match(seen.text, new RegExp(`^© \\d{4} Stan Vasilyev · Version ${seen.version.replaceAll(".", "\\.")} · built\\s.*\\d{2}:\\d{2}.* · github\\.com/vasilyevstan`), `${scope}: ${seen.text}`);
+}
 const profile = join(scratch, "profile");
 await copyBuild(extensionPath);
 await mkdir(profile, { recursive: true });
@@ -199,6 +213,7 @@ try {
     const panel = await restricted.newPage();
     await panel.goto(`chrome-extension://${new URL(worker.url()).host}/panel.html?tabId=${id}`);
     await panel.locator("#breakdown").waitFor();
+    await assertRelease(panel, ".panel-footer");
     assert.ok(await panel.locator("#see-blocked").isVisible(), "without site access the panel offers to show what was blocked");
     assert.equal(await panel.locator("#breakdown details").count(), 0, "without addresses no type can be opened");
     assert.ok(await panel.locator("#sources-box").isHidden());
@@ -268,6 +283,7 @@ try {
     };
     const setup = live.pages().find((p) => p.url().endsWith("/options.html")) ?? await live.newPage();
     if (!setup.url().endsWith("/options.html")) await setup.goto(`chrome-extension://${extId}/options.html`);
+    await assertRelease(setup, "footer .made");
     await setup.evaluate(async () => {
       // Install-time setup may save concurrently; retry on a revision conflict.
       for (let attempt = 0; ; attempt++) {
