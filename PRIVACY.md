@@ -1,6 +1,6 @@
 # StanBlocksAds privacy policy
 
-Effective December 18, 2026 · Version 1.5.0
+Effective December 19, 2026 · Version 1.5.1
 
 StanBlocksAds filters ads, trackers and other unwanted page elements. It
 does not require an account, run analytics, sell data, or send your browsing
@@ -34,8 +34,9 @@ history, page contents or personal filters to the developer.
   hidden on the current page and a few words of their text, to list them;
   this is not stored. The picker uses the element you select, its CSS selector
   and, where applicable, an image or frame host and path. When you keep an
-  item hidden, up to 80 characters of its text are saved with the rule as its
-  name in My rules. The optional YouTube feature
+  item hidden, or show again a section your lists hide, up to 80 characters of
+  its text are saved with the rule as its name in My rules, and deleted with
+  the rule. The optional YouTube feature
   checks player state and available skip controls. This processing stays in
   your browser. The extension does not record screenshots or keystrokes.
 - Chrome stores your preferences, paused or selected sites, saved and

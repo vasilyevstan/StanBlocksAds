@@ -30,9 +30,10 @@ export function toolbarTitle(page: URL, settings: Settings, check?: Check): stri
   } else {
     const threatsOn = settings.subscriptions.some((s) => s.id === "threats");
     if (check.total === 0) {
-      lines.push("No requests blocked at last check.", threatsOn ? "Threat list on" : "Threat list off");
+      lines.push("No requests blocked at last check.", threatsOn ? "Threat list on" : "Threat list not turned on");
     } else {
-      const threats = threatsOn || check.threats ? check.threats : "Off";
+      // "Off" read as protection being off; the optional threat list just isn't checking.
+      const threats = threatsOn || check.threats ? check.threats : "not checked";
       lines.push(`${check.total} ${check.total === 1 ? "request" : "requests"} blocked at last check`,
         `Ads: ${check.ads} · Trackers: ${check.trackers}`,
         `Potential threats: ${threats} · Other: ${check.other}`);

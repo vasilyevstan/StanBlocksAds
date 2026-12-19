@@ -136,6 +136,7 @@ button.more:not(:disabled):hover { background: transparent; color: var(--signal)
 #breakdown .sources { margin: 2px 0 10px 18px; }
 @media (prefers-reduced-motion: reduce) { #breakdown summary::before { transition: none; } }
 #threats-count[data-hit] { color: #ffce92; }
+#breakdown .n[data-unchecked] { color: var(--muted); font-weight: 400; }
 #see-blocked-box { margin-top: 10px; }
 #see-blocked { padding-inline: 0; min-height: 30px; color: var(--good); border: 0; }
 #see-blocked:not(:disabled):hover { background: transparent; color: var(--signal); text-decoration: underline; text-underline-offset: 3px; }

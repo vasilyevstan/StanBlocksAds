@@ -23,7 +23,7 @@ loaded unpacked. It does not use telemetry, remote code, or account sync.
 Use the extension only on devices and browsers where its installation is
 permitted. To update, run `npm run build` again and press **Reload** on the
 extension. The build needs an internet connection. `npm run package` creates
-`StanBlocksAds-1.5.0.zip` from the last public-list build. Extract it before
+`StanBlocksAds-1.5.1.zip` from the last public-list build. Extract it before
 loading on a second permitted computer. Keep the previous directory for
 rollback: replace the files in place and reload. Device settings stay local.
 
@@ -34,7 +34,8 @@ rollback: replace the files in place and reload. Device settings stay local.
   plain words. **Advanced** (top right, remembered) adds **Fine-tune
   protection**, developer tools, the rule editor, list sources and more kinds
   of rule. When an Advanced-only setting is on, Simple says so and offers
-  **Change in Advanced**.
+  **Change in Advanced**. Other open Settings windows follow a switch at once.
+  Simple and Advanced change only what Settings shows, never what is blocked.
 - Conservative starts with ads only. Balanced adds trackers, hiding empty ad
   spaces and blocking background reports to other companies; Strict adds
   cookie banners, YouTube ads and removing tracking codes from opened links.
@@ -82,7 +83,8 @@ rollback: replace the files in place and reload. Device settings stay local.
 - **My rules** lists your changes in plain words: sites where blocking is off,
   allowed servers, servers blocked by you (both with the company that runs
   them), hidden sections (named by the text you picked, or by words from
-  the selector) and sections shown again. A row's button applies at once; the
+  the selector) and sections shown again (named by the words the panel showed).
+  A row's button applies at once; the
   row then reads what changed, with **Undo**. **Add a rule** blocks a server
   everywhere, allows a server on one site or turns blocking off for a site.
   Type a domain or paste a full link; the form says what the rule will do and
@@ -130,9 +132,12 @@ rollback: replace the files in place and reload. Device settings stay local.
   **Hidden on this page** lists the sections hidden here, yours first. **Peek**
   shows one outlined for a moment. **Show again** keeps it visible on this
   site without a reload, and **Hide again** undoes that. Showing a list's hide
-  again adds a `site#@#selector` rule to My rules; showing your own hide
-  removes it.
-  The optional HaGeZi TIF Mini list flags requests to listed domains. A hit
+  again adds a `site#@#selector` rule to My rules, named by the section's
+  words; showing your own hide removes it. While picking, **Stop picking** ends
+  it; with a selection open, **Cancel selection** clears it.
+  The optional HaGeZi TIF Mini list flags requests to listed domains. Until it
+  is turned on in Extra filters, the panel shows potential threats as **Not
+  checked**. A hit
   is not proof of an infection, and no hits does not establish that a site
   is safe. This does not scan files or block top-level navigation.
 - **Protection** manages right-click, count displays and developer tools.
