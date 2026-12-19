@@ -98,8 +98,10 @@ for (const file of new Set([...Object.values(manifest.icons), ...Object.values(m
   await copyFile(join(root, "src", file), join(stage, file));
 }
 await writeFile(join(stage, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
+// One build time for the report and the version line in the page footers.
+const builtAt = new Date().toISOString();
 await writeFile(join(stage, "report.json"), JSON.stringify({
-  generatedAt: new Date().toISOString(),
+  generatedAt: builtAt,
   chromeMinimumVersion: manifest.minimum_chrome_version,
   totalStaticRules: total, regexCount, remainingStaticRules: 30_000 - total, fixtures,
   guaranteedStaticRuleBudget: 30_000,
@@ -144,6 +146,7 @@ await build({
   target: "chrome120",
   format: "iife",
   sourcemap: false,
+  define: { __BUILD_TIME__: JSON.stringify(builtAt) },
 });
 await rm(previous, { recursive: true, force: true });
 await rename(dist, previous).catch((error) => {

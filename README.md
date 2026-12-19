@@ -23,9 +23,11 @@ loaded unpacked. It does not use telemetry, remote code, or account sync.
 Use the extension only on devices and browsers where its installation is
 permitted. To update, run `npm run build` again and press **Reload** on the
 extension. The build needs an internet connection. `npm run package` creates
-`StanBlocksAds-1.5.1.zip` from the last public-list build. Extract it before
+`StanBlocksAds-1.5.2.zip` from the last public-list build. Extract it before
 loading on a second permitted computer. Keep the previous directory for
 rollback: replace the files in place and reload. Device settings stay local.
+The footer of the side panel and Settings shows the installed version and when
+that copy was built (local time), so you can tell which copy is running.
 
 ## Features
 

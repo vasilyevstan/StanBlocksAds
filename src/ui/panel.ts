@@ -6,6 +6,9 @@ import { addLine, hideSources, insertLine, lineIndex, readRules, removeLine, typ
 import { toolbarTitle } from "../shared/toolbar.js";
 import { tabChange } from "./tab-change.js";
 import { validUserSelector } from "./selectors.js";
+import { showRelease } from "./footer.js";
+
+showRelease();
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const selectorInput = $("selector") as HTMLInputElement;

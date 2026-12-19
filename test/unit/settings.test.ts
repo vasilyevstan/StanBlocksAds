@@ -7,6 +7,7 @@ import { convertFilters } from "../../src/shared/filters.js";
 import { toolbarTitle } from "../../src/shared/toolbar.js";
 import { youtubeEnabled } from "../../src/shared/youtube.js";
 import { tabChange } from "../../src/ui/tab-change.js";
+import { releaseLine } from "../../src/ui/footer.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -317,5 +318,17 @@ describe("panel after a tab change", () => {
     expect(tabChange({ url: "https://www.delfi.ee/" }, undefined, page)).toEqual({ action: "reload" });
     expect(tabChange({ url: "chrome://newtab/" }, undefined, page)).toEqual({ action: "reload" });
     expect(tabChange({ status: "loading" }, undefined, page)).toEqual({ action: "none" });
+  });
+});
+
+describe("footer release line", () => {
+  it("shows the version and the build time in the reader's time zone", () => {
+    expect(releaseLine("1.5.2", "2026-12-19T12:40:00.000Z", "en-GB", "Europe/Tallinn")).toEqual({
+      version: "Version 1.5.2", when: "19 Dec 2026, 14:40", iso: "2026-12-19T12:40:00.000Z", year: "2026" });
+  });
+
+  it("shows the version alone without a valid build time", () => {
+    expect(releaseLine("1.5.2", undefined)).toEqual({ version: "Version 1.5.2" });
+    expect(releaseLine("1.5.2", "not a date")).toEqual({ version: "Version 1.5.2" });
   });
 });

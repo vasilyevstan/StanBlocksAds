@@ -5,6 +5,9 @@ import { youtubeHosts } from "../shared/youtube.js";
 import { addLine, allowLine, blockingRule, blockLine, hostFromInput, insertLine, lineIndex, readRules, removeLine, type RuleItem } from "../shared/my-rules.js";
 import { describeHost, type Entities } from "../shared/entities.js";
 import { validUserSelector } from "./selectors.js";
+import { showRelease } from "./footer.js";
+
+showRelease();
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const presets: { id: Preset; title: string; detail: string }[] = [
