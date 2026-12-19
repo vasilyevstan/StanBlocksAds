@@ -20,6 +20,10 @@ describe("shield tooltip", () => {
     expect(title).toContain("Trackers: 1");
     expect(title).not.toMatch(/article|private/);
     expect(toolbarTitle(page, DEFAULT_SETTINGS, { ...one, total: 0, trackers: 0 })).toContain("No requests blocked");
+    expect(title).toContain("Potential threats: not checked");
+    expect(title).not.toMatch(/: Off\b/);
+    const listed = { ...DEFAULT_SETTINGS, subscriptions: [{ id: "threats", url: "x", network: 1, cosmetic: 0, updated: 0 }] } as typeof DEFAULT_SETTINGS;
+    expect(toolbarTitle(page, listed, one)).toContain("Potential threats: 0");
     expect(toolbarTitle(page, DEFAULT_SETTINGS, "unavailable")).toContain("Counts unavailable");
     expect(toolbarTitle(page, DEFAULT_SETTINGS, "limited")).toContain("Try Refresh later");
   });

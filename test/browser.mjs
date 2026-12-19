@@ -194,7 +194,7 @@ try {
     const matched = await worker.evaluate((tabId) => chrome.declarativeNetRequest.getMatchedRules({ tabId }), id);
     const custom = matched.rulesMatchedInfo.filter(({ rule }) => rule.rulesetId === "_dynamic").length;
     assert.ok(custom > 0);
-    const title = await waitForTitle(worker, id, `Potential threats: Off · Other: ${custom}\n`);
+    const title = await waitForTitle(worker, id, `Potential threats: not checked · Other: ${custom}\n`);
     assert.match(title, /news\.test\n\d+ requests? blocked at last check/);
     const panel = await restricted.newPage();
     await panel.goto(`chrome-extension://${new URL(worker.url()).host}/panel.html?tabId=${id}`);
@@ -474,10 +474,14 @@ try {
     assert.notEqual(await slot(), "none", "a shown section stays visible after a reload");
     await other.reload();
     await other.waitForFunction(() => getComputedStyle(document.querySelector(".ad-slot")).display === "none");
-    await setup.waitForFunction(() => document.querySelector("#shown").textContent.startsWith("Shown on othernews.test: a section named “ad slot”"));
-    await setup.evaluate(() => document.querySelector('#shown button[aria-label="Hide again: a section named “ad slot” on othernews.test"]').click());
+    // My rules names it by the words seen in the panel, not by its CSS class; the label goes with its line.
+    const labels = () => setup.evaluate(async () => (await chrome.storage.local.get("settings")).settings.ruleLabels);
+    assert.deepEqual(await labels(), { "othernews.test#@#.ad-slot": "Advertisement" });
+    await setup.waitForFunction(() => document.querySelector("#shown").textContent.startsWith("Shown on othernews.test: “Advertisement”"));
+    await setup.evaluate(() => document.querySelector('#shown button[aria-label="Hide again: “Advertisement” on othernews.test"]').click());
     await setup.waitForFunction(() => document.querySelector("#shown li.done"));
     assert.deepEqual(await shownRule(), []);
+    assert.deepEqual(await labels(), {});
     await site.reload();
     await site.waitForFunction(() => getComputedStyle(document.querySelector(".ad-slot")).display === "none");
     // Your own hide typed in another case: Show again removes that line, Hide again puts it back in place.
@@ -787,10 +791,17 @@ try {
   await extensionPage.click("#discard-rules");
 
   // My rules in Simple mode: add a rule in plain words, refuse duplicates, remove and undo in place.
+  // Switching in another Settings window does the same full switch here, Advanced-only kind included.
   await extensionPage.check('input[name="kind"][value="prefix"]');
-  await extensionPage.check('#mode input[value="simple"]');
-  await extensionPage.locator("#editor-box").waitFor({ state: "hidden" });
+  const otherSettings = await context.newPage();
+  await otherSettings.goto(extensionPage.url());
+  await otherSettings.waitForFunction(() => document.body.dataset.mode === "advanced");
+  await otherSettings.check('#mode input[value="simple"]');
+  await extensionPage.waitForFunction(() => document.body.dataset.mode === "simple");
   assert.equal(await extensionPage.isChecked('input[name="kind"][value="block"]'), true, "an Advanced-only kind resets in Simple");
+  assert.equal(await extensionPage.textContent("#mode-status"), "Simple settings shown, as chosen in another Settings window.");
+  await otherSettings.close();
+  await extensionPage.locator("#editor-box").waitFor({ state: "hidden" });
   await extensionPage.fill("#server", "not a site");
   assert.equal(await extensionPage.textContent("#add-error"), "", "no error while typing");
   await extensionPage.locator("#server").press("Tab");
@@ -837,7 +848,8 @@ try {
   await panelPage.goto(`chrome-extension://${extensionId}/panel.html?tabId=${tabId}`);
   panelPage.on("dialog", (dialog) => dialog.accept());
   await panelPage.locator("#breakdown").waitFor();
-  assert.equal(await panelPage.textContent("#threats-count"), "Off");
+  assert.equal(await panelPage.textContent("#threats-count"), "Not checked");
+  assert.equal(await panelPage.locator("#stop-pick").isHidden(), true, "nothing to cancel before picking");
   await panelPage.getByRole("switch", { name: "Blocking on this site" }).click();
   await panelPage.getByRole("switch", { name: "Paused on this site" }).waitFor();
   await page.waitForLoadState();
@@ -855,7 +867,18 @@ try {
   assert.equal(picked.selected, true);
   await panelPage.waitForFunction(() => document.querySelector("#selector").value.includes("sba-e2e-target"));
   assert.ok(await page.locator(".sba-e2e-target").isVisible());
+  // A right-click selection can be cancelled; then nothing is left to cancel and focus returns to Pick an ad.
+  assert.equal(await panelPage.textContent("#stop-pick"), "Cancel selection");
   await panelPage.click("#stop-pick");
+  assert.equal(await panelPage.locator("#stop-pick").isHidden(), true);
+  assert.equal(await panelPage.evaluate(() => document.activeElement?.id), "pick");
+  await panelPage.click("#pick");
+  await panelPage.waitForFunction(() => document.querySelector("#status").textContent.includes("Click an item"));
+  assert.equal(await panelPage.textContent("#stop-pick"), "Stop picking");
+  // Escape on the page stops picking, and the button goes away again.
+  await page.keyboard.press("Escape");
+  await panelPage.waitForFunction(() => document.querySelector("#status").textContent === "Picking cancelled." &&
+    document.querySelector("#stop-pick").hidden);
   await panelPage.click("#pick");
   await panelPage.waitForFunction(() => document.querySelector("#status").textContent.includes("Click an item"));
   await page.locator(".sba-e2e-target").click();

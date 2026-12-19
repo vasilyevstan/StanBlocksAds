@@ -114,6 +114,8 @@ function startPicker(): void {
   document.addEventListener("click", onClick, true);
   document.addEventListener("keydown", onKey, true);
   document.addEventListener("focusin", onFocus, true);
+  // The panel shows "Stop picking" only while the page waits for a click.
+  void chrome.runtime.sendMessage({ type: "PICKER_STARTED", tabId: -1 }).catch(() => undefined);
 }
 
 const singleton = globalThis as typeof globalThis & { __sbaPickerInstalled?: boolean; __sbaTarget?: WeakRef<Element> };

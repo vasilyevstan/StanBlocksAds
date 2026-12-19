@@ -162,7 +162,7 @@ $("editor-box").addEventListener("input", (event) => {
 // --- My rules ------------------------------------------------------------------
 
 const topDomains = Boolean(chrome.declarativeNetRequest.RuleConditionKeys?.TOP_DOMAINS);
-const rulesKeys = ["customFilters", "disabledFilters", "onlySites", "customCosmetic", "importedCosmetic", "pausedSites"] as const;
+const rulesKeys = ["customFilters", "ruleLabels", "disabledFilters", "onlySites", "customCosmetic", "importedCosmetic", "pausedSites"] as const;
 function adopt(latest: Settings) {
   Object.assign(settings, Object.fromEntries(rulesKeys.map((key) => [key, latest[key]])), { revision: latest.revision });
 }
@@ -453,7 +453,8 @@ function renderMyRules() {
   const showItems = items.filter((item): item is RuleItem & { kind: "show" } => item.kind === "show");
   const shown = showItems.map((item) => {
     const onSite = showItems.filter((other) => other.site === item.site);
-    const name = sectionName(item, onSite.length > 1 ? `${onSite.indexOf(item) + 1} of ${onSite.length} on this site` : "");
+    const name = sectionName({ ...item, label: settings.ruleLabels[item.line] },
+      onSite.length > 1 ? `${onSite.indexOf(item) + 1} of ${onSite.length} on this site` : "");
     return lineRow(item, { parts: ["Shown on ", [item.site], `: ${name}`], label: `${name} on ${item.site}`,
       action: "Hide again", run: () => removeRow(item.line, `Hiding it again on ${item.site}.`) });
   });
@@ -518,7 +519,9 @@ chrome.storage.onChanged.addListener((changes, area) => {
     }
     if (latest.mode !== settings.mode) {
       settings.mode = latest.mode;
-      applyMode(latest.mode);
+      if (document.body.dataset.mode !== latest.mode) {
+        showMode(latest.mode, `${latest.mode === "advanced" ? "Advanced" : "Simple"} settings shown, as chosen in another Settings window.`);
+      }
     }
     settings.controls.automatic = latest.controls.automatic;
     if (document.getElementById("automatic")) control("automatic").checked = latest.controls.automatic;
@@ -916,9 +919,9 @@ function applyMode(mode: Settings["mode"]) {
   document.body.dataset.mode = mode;
   for (const input of document.querySelectorAll<HTMLInputElement>('input[name="mode"]')) input.checked = input.value === mode;
 }
-let modeSaves = Promise.resolve();
-async function setMode(mode: Settings["mode"]) {
-  if (document.body.dataset.mode === mode) return;
+// Everything a mode switch changes on screen, whether chosen here or in another Settings window:
+// Simple has no Advanced-only rule kinds, so one chosen in Advanced goes back to "Block a server".
+function showMode(mode: Settings["mode"], message: string) {
   applyMode(mode);
   done.clear();
   $("paused-status").hidden = true;
@@ -929,7 +932,12 @@ async function setMode(mode: Settings["mode"]) {
   }
   renderMyRules();
   renderAdded();
-  $("mode-status").textContent = mode === "advanced" ? "Advanced settings shown." : "Simple settings shown.";
+  $("mode-status").textContent = message;
+}
+let modeSaves = Promise.resolve();
+async function setMode(mode: Settings["mode"]) {
+  if (document.body.dataset.mode === mode) return;
+  showMode(mode, mode === "advanced" ? "Advanced settings shown." : "Simple settings shown.");
   pendingSaves++;
   // Save in the order chosen, so a quick switch back is the mode kept.
   modeSaves = modeSaves.then(async () => {

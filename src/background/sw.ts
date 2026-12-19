@@ -193,6 +193,9 @@ function scheduleApplyLists(change?: Change, prune = false): Promise<void> {
     const next = change ? await change(previous) : previous;
     if (next.revision !== previous.revision) throw new Error("Settings changed in another window. Reload before saving.");
     if (change) next.revision++;
+    // A label names a rule line in My rules, so it goes when its line goes, whichever window removed it.
+    const present = new Set(next.customFilters.split(/\r?\n/).map((line) => line.trim()));
+    next.ruleLabels = Object.fromEntries(Object.entries(next.ruleLabels ?? {}).filter(([line]) => present.has(line)));
     try {
       await syncMenu(next.controls.contextMenu);
       await applyLists(next);
@@ -526,7 +529,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .catch((error: unknown) => sendResponse({ error: errorText(error) }));
     return true;
   }
-  if (message.type === "PICKED_ELEMENT" || message.type === "PREVIEW_COUNT" || message.type === "PICKER_CANCELLED") {
+  if (["PICKED_ELEMENT", "PREVIEW_COUNT", "PICKER_CANCELLED", "PICKER_STARTED"].includes(message.type)) {
     const tabId = sender.tab?.id;
     if (tabId !== undefined) {
       void chrome.runtime.sendMessage({ ...message, tabId })

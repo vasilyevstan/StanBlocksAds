@@ -41,6 +41,8 @@ export interface Settings {
   customCosmetic: CustomCosmetic[];
   importedCosmetic: CustomCosmetic[];
   customFilters: string;
+  /** Words from the page that name a rule line in My rules, such as a section shown again (up to 80 characters). */
+  ruleLabels: Record<string, string>;
   disabledFilters: string;
   onlySites: string[];
   subscriptions: Subscription[];
@@ -59,6 +61,7 @@ export const DEFAULT_SETTINGS: Settings = {
   customCosmetic: [],
   importedCosmetic: [],
   customFilters: "",
+  ruleLabels: {},
   disabledFilters: "",
   onlySites: [],
   subscriptions: [],
@@ -87,6 +90,7 @@ export async function getSettings(): Promise<Settings> {
     pausedSites: saved?.pausedSites ?? [],
     customCosmetic: saved?.customCosmetic ?? [],
     customFilters: saved?.customFilters ?? "",
+    ruleLabels: saved?.ruleLabels ?? {},
     mode: saved?.mode === "advanced" ? "advanced" : "simple",
   };
 }

@@ -123,7 +123,10 @@ function applyState(settings: Settings): void {
   // While paused there is nothing to hide or block here; the switch explains the state.
   $("hide").hidden = paused;
   $("network").hidden = paused;
-  if (paused) $("selection").hidden = true;
+  if (paused) {
+    picking = false;
+    showSelection(false);
+  }
   $("health").textContent = `Level: ${settings.preset}. Change protection in Settings.`;
   renderNetwork();
   renderBlocks();
@@ -331,7 +334,10 @@ function renderBreakdown(counts: Record<Group, number>, groups?: SortedBlocks["g
     const value = document.createElement("span");
     value.className = "n";
     value.id = `${group}-count`;
-    value.textContent = group === "threats" && !threatsOn && !count ? "Off" : String(count);
+    // Without the optional threat list nothing is checked; "Off" read as protection being off.
+    const unchecked = group === "threats" && !threatsOn && !count;
+    value.textContent = unchecked ? "Not checked" : String(count);
+    value.toggleAttribute("data-unchecked", unchecked);
     value.toggleAttribute("data-hit", group === "threats" && count > 0);
     const hosts = groups?.[group] ?? [];
     if (!hosts.length) {
@@ -692,7 +698,10 @@ async function showAgain(section: HiddenSection) {
     // A list's hide: a site#@#selector rule keeps it visible on this site and shows in My rules.
     const line = `${hostname}#@#${section.selector}`;
     if (convertFilters(line).lineErrors.length) throw new Error("This section can’t be shown again from here. Turn blocking off for this site instead.");
-    next = { ...current, customFilters: addLine(current.customFilters, line) };
+    // Its words name the rule in My rules, instead of its CSS class.
+    const label = section.text.slice(0, 80);
+    next = { ...current, customFilters: addLine(current.customFilters, line),
+      ruleLabels: label ? { ...current.ruleLabels, [line]: label } : current.ruleLabels };
     undo = async () => {
       const latest = await getSettings();
       await saveSettings({ ...latest, customFilters: removeLine(latest.customFilters, line) });
@@ -817,12 +826,27 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 // --- Hide an ad --------------------------------------------------------------
 
+// The second button reads "Stop picking" while the page waits for a click and "Cancel selection"
+// while a selection is open. With neither, there is nothing to cancel, so it is hidden.
+let picking = false;
+function renderPickState(): void {
+  const selected = !$("selection").hidden;
+  $("stop-pick").hidden = !picking && !selected;
+  $("stop-pick").textContent = selected ? "Cancel selection" : "Stop picking";
+}
+function showSelection(show: boolean): void {
+  $("selection").hidden = !show;
+  renderPickState();
+}
+
 async function pick(context?: { type: string; frame: boolean; frameUrl?: string }) {
   try {
     if (!ready() || paused) return;
     await chrome.scripting.executeScript({ target: { tabId }, files: ["picker.js"] });
     const result = await chrome.tabs.sendMessage(tabId, context ?? { type: "START_PICKER" });
     if (result?.selected) return;
+    picking = true;
+    renderPickState();
     showStatus("Click an item on the page, or press Escape to cancel.");
   } catch (error) {
     showStatus(`Picker unavailable: ${String(error)}`, true);
@@ -831,18 +855,23 @@ async function pick(context?: { type: string; frame: boolean; frameUrl?: string 
 $("pick").addEventListener("click", () => void pick());
 $("stop-pick").addEventListener("click", async () => {
   if (!ready()) return;
-  $("selection").hidden = true;
+  const selected = !$("selection").hidden;
+  picking = false;
+  showSelection(false);
+  // The button hides itself; keep keyboard focus nearby.
+  $("pick").focus();
   selectorInput.value = "";
   await validateDraft();
   await sendToPage({ type: "STOP_PICKER" }).catch(() => undefined);
-  showStatus("Selection cleared.");
+  showStatus(selected ? "Selection cleared." : "Picking stopped.");
 });
 selectorInput.addEventListener("input", () => void validateDraft());
 chrome.runtime.onMessage.addListener((message, sender) => {
   if (!ready() || (sender.tab?.id !== undefined && sender.tab.id !== tabId) ||
       (message.tabId !== undefined && message.tabId !== tabId)) return;
   if (message.type === "PICKED_ELEMENT") {
-    $("selection").hidden = false;
+    picking = false;
+    showSelection(true);
     if (networkStep() !== "testing") {
       if (message.resource) {
         hostnameInput.value = message.resource.hostname;
@@ -863,7 +892,12 @@ chrome.runtime.onMessage.addListener((message, sender) => {
     $("save-cosmetic").toggleAttribute("disabled", matching === 0);
     showStatus("Selection ready. Preview it before you keep it hidden.");
     void validateDraft();
+  } else if (message.type === "PICKER_STARTED") {
+    picking = true;
+    renderPickState();
   } else if (message.type === "PICKER_CANCELLED") {
+    picking = false;
+    renderPickState();
     showStatus("Picking cancelled.");
   } else if (message.type === "PREVIEW_COUNT") {
     $("matches").textContent = plural(message.count, "matching element", "matching elements");
@@ -916,7 +950,7 @@ $("save-cosmetic").addEventListener("click", async () => {
     $("undo").removeAttribute("disabled");
     await sendToPage({ type: "COMMIT_COSMETIC", selector });
     await chrome.tabs.sendMessage(tabId, { type: "SHOW_SECTION", selector, show: false, mine: true }, { frameId: 0 }).catch(() => undefined);
-    $("selection").hidden = true;
+    showSelection(false);
     selectorInput.value = "";
     await validateDraft();
     showStatus("Kept hidden on this site. Undo is available here.");
@@ -988,7 +1022,8 @@ for (const input of [hostnameInput, pathInput, typeInput]) input.addEventListene
 $("test-network").addEventListener("click", async () => {
   if (!ready() || !describeNetwork().valid) return;
   await sendToPage({ type: "STOP_PICKER" }).catch(() => undefined);
-  $("selection").hidden = true;
+  picking = false;
+  showSelection(false);
   selectorInput.value = "";
   await validateDraft();
   setStep("testing");
@@ -1065,6 +1100,9 @@ chrome.tabs.onUpdated.addListener((id, change, tab) => {
   if (change.status === "loading") {
     matched = undefined;
     forgetHidden();
+    // The new document has no picker running.
+    picking = false;
+    renderPickState();
   }
   // A different site gets a fresh panel; same-site navigation keeps drafts and counts in place.
   const next = tabChange(change, tab.url, page);
