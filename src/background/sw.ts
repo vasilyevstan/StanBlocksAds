@@ -2,7 +2,7 @@ import { domainMatches, getSettings, pausedEntry, siteExcluded, type Settings } 
 import { youtubeHosts } from "../shared/youtube.js";
 import { convertFilters, cosmeticsForHost, indexCosmetics, networkPath, networkPathHelp, type CosmeticRule, type NetworkRule } from "../shared/filters.js";
 import { core, pruneLists, readLists, updateSubscriptions } from "./subscriptions.js";
-import { blockedHosts, numberRules, recordBlock, type BlockLog } from "../shared/stats.js";
+import { blockedHosts, completeLog, numberRules, recordBlock, type BlockLog } from "../shared/stats.js";
 import { toolbarTitle } from "../shared/toolbar.js";
 import { readRules } from "../shared/my-rules.js";
 import { paramsRule, pingRule } from "../shared/protections.js";
@@ -87,11 +87,32 @@ function customPriority(rule: NetworkRule): number {
   return rule.action.type === "allowAllRequests" ? 10000 : 100 + (rule.priority ?? 1);
 }
 
+// The bundled lists this user's settings turn on. A downloaded copy replaces the bundled list of the same id.
+function wantedRulesets(settings: Settings): string[] {
+  const replaced = new Set(settings.subscriptions.map((s) => s.id));
+  return RULESET_IDS.filter((id) => !replaced.has(id) &&
+    (core(id) ? settings.lists[id] : id === "notifications" && settings.controls.distractions));
+}
+async function setRulesets(wanted: string[]): Promise<string[]> {
+  const enabledNow = await chrome.declarativeNetRequest.getEnabledRulesets();
+  const enable = wanted.filter((id) => !enabledNow.includes(id));
+  const disable = enabledNow.filter((id) => !wanted.includes(id));
+  if (enable.length || disable.length) {
+    await chrome.declarativeNetRequest.updateEnabledRulesets({ enableRulesetIds: enable, disableRulesetIds: disable });
+  }
+  return chrome.declarativeNetRequest.getEnabledRulesets();
+}
+// An update resets the bundled lists to the manifest's defaults. Put back the user's own choice first,
+// from settings alone, so it doesn't wait for (or depend on) loading downloaded lists.
+function restoreRulesets(): Promise<void> {
+  const current = applyQueue.then(async () => { await setRulesets(wantedRulesets(await getSettings())); });
+  applyQueue = current.catch(() => undefined);
+  return current;
+}
+
 async function applyLists(settings: Settings): Promise<void> {
   const lists = await readLists(settings);
-  const replaced = new Set(settings.subscriptions.map((s) => s.id));
-  const enableRulesetIds = RULESET_IDS.filter((id) => !replaced.has(id) &&
-    (core(id) ? settings.lists[id] : id === "notifications" && settings.controls.distractions));
+  const enableRulesetIds = wantedRulesets(settings);
   const custom = convertFilters(settings.customFilters, 100000);
   if (custom.lineErrors.length) throw new Error("Check the custom filter syntax before saving.");
   for (const rule of custom.network) rule.priority = customPriority(rule);
@@ -113,15 +134,7 @@ async function applyLists(settings: Settings): Promise<void> {
   await chrome.declarativeNetRequest.updateDynamicRules({
     removeRuleIds: (await chrome.declarativeNetRequest.getDynamicRules()).map((r) => r.id), addRules,
   });
-  const enabledNow = await chrome.declarativeNetRequest.getEnabledRulesets();
-  const enable = enableRulesetIds.filter((id) => !enabledNow.includes(id));
-  const disable = enabledNow.filter((id) => !enableRulesetIds.includes(id));
-  if (enable.length || disable.length) {
-    await chrome.declarativeNetRequest.updateEnabledRulesets({
-      enableRulesetIds: enable, disableRulesetIds: disable,
-    });
-  }
-  const enabled = await chrome.declarativeNetRequest.getEnabledRulesets();
+  const enabled = await setRulesets(enableRulesetIds);
   if (enableRulesetIds.some((id) => !enabled.includes(id))) throw new Error("Not enough static rule capacity.");
   await syncCosmetics(settings);
   await syncYouTube(settings);
@@ -308,6 +321,10 @@ const recovered = chrome.storage.session.get(PREVIEW_KEY).then(async (stored) =>
 
 chrome.runtime.onInstalled.addListener(async (details) => {
   try {
+    if (details.reason === "install" || details.reason === "update") {
+      void restoreRulesets().catch((error: unknown) => console.error("Could not restore the chosen filter lists:", error));
+      void markStaleTabs().catch((error: unknown) => console.warn("Could not note pages opened before this version:", error));
+    }
     await scheduleApplyLists();
     if (details.reason === "install") await chrome.runtime.openOptionsPage();
   } catch (error) {
@@ -334,14 +351,60 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 
 const editors = new Map<number, chrome.runtime.Port>();
-let pending: { tabId: number; message: object; expires: number } | undefined;
+// Panel actions waiting for the panel of that tab to connect.
+type PanelMessage = { type: string } & Record<string, unknown>;
+const pending = new Map<number, { message: PanelMessage; expires: number }>();
 function deliverPending(tabId: number) {
   const editor = editors.get(tabId);
-  if (editor && pending?.tabId === tabId && pending.expires > Date.now()) {
-    editor.postMessage(pending.message);
-    pending = undefined;
+  const waiting = pending.get(tabId);
+  if (editor && waiting && waiting.expires > Date.now()) {
+    editor.postMessage(waiting.message);
+    pending.delete(tabId);
   }
 }
+function queueForPanel(tabId: number, message: PanelMessage) {
+  const waiting = pending.get(tabId);
+  // A count refresh must not replace a menu action still waiting for the same panel: the panel counts when it starts.
+  if (message.type === "REFRESH_COUNTS" && waiting && waiting.message.type !== "REFRESH_COUNTS" && waiting.expires > Date.now()) return;
+  pending.set(tabId, { message, expires: Date.now() + 10000 });
+}
+
+// Chrome limits reads of matched rules to about 20 per 10 minutes, except during a click on the shield or on a
+// StanBlocksAds menu item. Read them during that click, for the panel to show; kept until the page changes.
+type Check = { at: number; matches?: chrome.declarativeNetRequest.MatchedRuleInfo[]; error?: string };
+const checks = new Map<number, Promise<Check>>();
+function checkDuringClick(tabId: number) {
+  const at = Date.now();
+  checks.set(tabId, chrome.declarativeNetRequest.getMatchedRules({ tabId })
+    .then((result) => ({ at, matches: result.rulesMatchedInfo }), (error: unknown) => ({ at, error: errorText(error) })));
+}
+
+// Pages opened before this version was installed or updated have no counts or page cleanup from it until they
+// load again. Best effort: a tab counts as loaded again on its next navigation.
+const STALE = "staleTabs";
+let staleIds: Promise<Set<number>> | undefined;
+let loadingWhileMarking: Set<number> | undefined;
+const staleTabs = () => staleIds ??= chrome.storage.session.get(STALE)
+  .then((stored) => new Set((stored[STALE] as number[] | undefined) ?? []));
+async function markStaleTabs() {
+  const loading = loadingWhileMarking = new Set<number>();
+  try {
+    const tabs = await chrome.tabs.query({ url: ["http://*/*", "https://*/*"] });
+    const ids = await staleTabs();
+    for (const tab of tabs) if (tab.id !== undefined && !loading.has(tab.id)) ids.add(tab.id);
+    await chrome.storage.session.set({ [STALE]: [...ids] });
+  } finally {
+    if (loadingWhileMarking === loading) loadingWhileMarking = undefined;
+  }
+}
+function tabLoaded(tabId: number) {
+  loadingWhileMarking?.add(tabId);
+  checks.delete(tabId);
+  void staleTabs().then(async (ids) => {
+    if (ids.delete(tabId)) await chrome.storage.session.set({ [STALE]: [...ids] });
+  }).catch((error: unknown) => console.warn("Could not update pages opened before this version:", error));
+}
+
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (tab?.id === undefined || tab.id < 0) return;
   const tabId = tab.id;
@@ -351,16 +414,17 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
     return;
   }
   const fromToolbar = info.menuItemId === "pick-on-page";
-  let message: object;
+  let message: PanelMessage;
   if (fromToolbar || info.menuItemId === "block-visible") {
     message = { type: "PICK_CONTEXT", frame: fromToolbar || Boolean(info.frameId),
       frameUrl: !fromToolbar && info.frameId ? info.frameUrl : undefined };
   } else if (info.menuItemId === "allow-blocked") {
     message = { type: "ALLOW_CONTEXT", frameId: info.frameId ?? 0 };
   } else return;
-  pending = { tabId, message, expires: Date.now() + 10000 };
+  queueForPanel(tabId, message);
   void chrome.sidePanel.open({ tabId }).then(() => deliverPending(tabId))
-    .catch(() => { pending = undefined; console.error("Could not open the page controls panel."); });
+    .catch(() => { pending.delete(tabId); console.error("Could not open the page controls panel."); });
+  checkDuringClick(tabId);
 });
 
 // Toggle the stored pause that covers the tab's top-level site, never a frame's origin.
@@ -400,6 +464,14 @@ let liveAccess: Promise<boolean> | undefined;
 function liveCounts() {
   return liveAccess ??= chrome.permissions.contains({ origins: ["http://*/*", "https://*/*"] });
 }
+// When StanBlocksAds last gained access to all sites; logs begun before then miss other sites' blocks.
+const ACCESS_CHANGED = "accessChangedAt";
+let accessChanged: Promise<number> | undefined;
+const accessChangedAt = () => accessChanged ??= chrome.storage.session.get(ACCESS_CHANGED)
+  .then((stored) => Number(stored[ACCESS_CHANGED] ?? 0));
+async function isLive(log: BlockLog) {
+  return completeLog(await liveCounts(), log, await accessChangedAt());
+}
 function blockLog(tabId: number): Promise<BlockLog> {
   let log = blockLogs.get(tabId);
   if (!log) {
@@ -419,7 +491,10 @@ function scheduleFlush(tabId: number) {
     void (async () => {
       const log = await blockLog(tabId);
       await chrome.storage.session.set({ [BLOCKS + tabId]: log });
-      editors.get(tabId)?.postMessage({ type: "BLOCKS", blocks: blockSummary(log) });
+      const live = await isLive(log);
+      editors.get(tabId)?.postMessage({ type: "BLOCKS", live, blocks: blockSummary(log) });
+      // Without a complete log, the tooltip keeps the counts from the last click on the shield.
+      if (!live) return;
       const tab = await chrome.tabs.get(tabId).catch(() => undefined);
       if (tab?.url) await resetTitle(tabId, tab.url);
     })().catch((error: unknown) => console.warn("Could not update the block count:", error));
@@ -439,11 +514,25 @@ chrome.webRequest.onErrorOccurred.addListener((details) => {
 // until then, and those must not be counted against the new page.
 chrome.webRequest.onResponseStarted.addListener((details) => {
   if (details.tabId < 0) return;
-  blockLogs.set(details.tabId, Promise.resolve({ total: 0, sources: {} }));
+  blockLogs.set(details.tabId, Promise.resolve({ total: 0, sources: {}, since: Date.now() }));
   scheduleFlush(details.tabId);
 }, { urls: ["<all_urls>"], types: ["main_frame"] });
 function permissionsChanged() {
+  const before = liveAccess;
   liveAccess = undefined;
+  void (async () => {
+    const now = await liveCounts();
+    if (now && await before !== true) {
+      const at = Date.now();
+      accessChanged = Promise.resolve(at);
+      await chrome.storage.session.set({ [ACCESS_CHANGED]: at });
+    }
+    // Open panels switch between live counts and counts from the last click without waiting for a new block.
+    for (const [tabId, editor] of editors) {
+      const log = await blockLog(tabId);
+      editor.postMessage({ type: "BLOCKS", live: await isLive(log), blocks: blockSummary(log) });
+    }
+  })().catch((error: unknown) => console.warn("Could not update open panels after a permission change:", error));
   void scheduleApplyLists().catch((error: unknown) => console.error("Could not update page filtering permissions:", error));
 }
 chrome.permissions.onAdded.addListener(permissionsChanged);
@@ -456,8 +545,9 @@ chrome.action.onClicked.addListener((tab) => {
   const tabId = tab.id;
   void chrome.sidePanel.open({ tabId })
     .catch((error) => console.error("Could not open the page controls panel:", error));
+  checkDuringClick(tabId);
   // A panel opened before a worker restart reconnects; deliver the refresh when it does.
-  pending = { tabId, message: { type: "REFRESH_COUNTS" }, expires: Date.now() + 10000 };
+  queueForPanel(tabId, { type: "REFRESH_COUNTS" });
   deliverPending(tabId);
 });
 
@@ -467,7 +557,8 @@ async function resetTitle(tabId: number, url?: string) {
     if (url && /^https?:/.test(url)) {
       // Only read storage on the first navigation after a worker restart.
       titleSettings ??= await getSettings();
-      const live = await liveCounts() ? blockSummary(await blockLog(tabId)) : undefined;
+      const log = await blockLog(tabId);
+      const live = await isLive(log) ? blockSummary(log) : undefined;
       title = toolbarTitle(new URL(url), titleSettings,
         live && { total: live.total, top: live.hosts.map(({ host, count }) => ({ host, count })) });
     }
@@ -478,6 +569,7 @@ async function resetTitle(tabId: number, url?: string) {
 }
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.status === "loading") tabLoaded(tabId);
   if (changeInfo.status === "loading" || changeInfo.url) {
     void resetTitle(tabId, changeInfo.url ?? tab.url);
     if (tab.active) void syncSiteMenu(changeInfo.url ?? tab.url);
@@ -507,6 +599,8 @@ chrome.windows.onFocusChanged.addListener((windowId) => {
 });
 chrome.tabs.onRemoved.addListener((tabId) => {
   blockLogs.delete(tabId);
+  tabLoaded(tabId);
+  pending.delete(tabId);
   void chrome.storage.session.remove(BLOCKS + tabId);
   void removePreview(tabId).catch((error: unknown) => console.error("Could not clear closed-tab preview:", error));
 });
@@ -567,9 +661,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === "GET_TAB_BLOCKS") {
     const tabId = message.tabId as number;
     if (!Number.isInteger(tabId) || tabId < 0) return;
-    void Promise.all([liveCounts(), blockLog(tabId)])
-      .then(([live, log]) => sendResponse({ live, blocks: blockSummary(log) }))
-      .catch((error: unknown) => sendResponse({ error: errorText(error) }));
+    void (async () => {
+      const log = await blockLog(tabId);
+      return { live: await isLive(log), blocks: blockSummary(log), stale: (await staleTabs()).has(tabId), check: await checks.get(tabId) };
+    })().then(sendResponse).catch((error: unknown) => sendResponse({ error: errorText(error) }));
     return true;
   }
   if (message.type === "START_NETWORK_PREVIEW") {

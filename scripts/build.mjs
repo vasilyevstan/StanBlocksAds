@@ -54,7 +54,9 @@ for (const [id, file, title, source] of definitions) {
   }
   if (selected.length) {
     await writeFile(join(stage, "rules", `${id}.json`), JSON.stringify(selected));
-    ruleResources.push({ id, enabled: false, path: `rules/${id}.json` });
+    // Chrome resets enabled lists to these flags on every update, before the worker runs: keep the
+    // default protection on through that gap. The worker then applies the user's own choice.
+    ruleResources.push({ id, enabled: id === "ads" || id === "trackers", path: `rules/${id}.json` });
   }
   reports.push({
     id, title, source: fixtures ? `test/fixtures/${file}.txt` : source,

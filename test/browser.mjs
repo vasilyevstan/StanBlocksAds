@@ -25,7 +25,7 @@ async function copyBuild(dir) {
   for (const key of Object.keys(extra)) entities[key] = { ...entities[key], ...extra[key] };
   await writeFile(join(dir, "data/entities.json"), JSON.stringify(entities));
   const notifications = await readFile(resolve("test/fixtures/notifications.txt"), "utf8");
-  for (const [id, text] of [["ads", "||adserver.test^"], ["notifications", notifications]]) {
+  for (const [id, text] of [["ads", "||adserver.test^"], ["trackers", "||tracker.test^"], ["notifications", notifications]]) {
     const rules = await readJson(`rules/${id}.json`);
     const conversion = convertFilters(text, rules.length + 1);
     rules.push(...packNetworkRules(safeNetworkRules(conversion)).map((rule, i) => ({ ...rule, id: rules.length + i + 1 })));
@@ -49,6 +49,53 @@ async function assertRelease(page, scope) {
   assert.equal(seen.time, seen.built, `${scope}: the footer time is this build's`);
   assert.equal(seen.year, String(new Date(seen.built).getUTCFullYear()));
   assert.match(seen.text, new RegExp(`^© \\d{4} Stan Vasilyev · Version ${seen.version.replaceAll(".", "\\.")} · built\\s.*\\d{2}:\\d{2}.* · github\\.com/vasilyevstan`), `${scope}: ${seen.text}`);
+}
+// Evaluates in the extension's real side panel over the browser's DevTools port (the profile needs
+// --remote-debugging-port=0), and reads what the panel shows.
+async function panelTools(profileDir, extId) {
+  const debugPort = (await readFile(join(profileDir, "DevToolsActivePort"), "utf8")).split("\n")[0];
+  // A gesture lets the panel's own calls skip Chrome's limits, so only simulated clicks get one.
+  const panelEval = async (expression, userGesture = true) => {
+    const targets = await (await fetch(`http://127.0.0.1:${debugPort}/json`)).json();
+    const target = targets.find((t) => t.url.startsWith(`chrome-extension://${extId}/panel.html`));
+    if (!target) return undefined;
+    const socket = new WebSocket(target.webSocketDebuggerUrl);
+    await new Promise((done, fail) => { socket.onopen = done; socket.onerror = fail; });
+    try {
+      return await new Promise((done) => {
+        socket.onmessage = (event) => {
+          const data = JSON.parse(event.data);
+          if (data.id === 1) done(data.result?.result?.value);
+        };
+        socket.send(JSON.stringify({ id: 1, method: "Runtime.evaluate",
+          params: { expression, returnByValue: true, awaitPromise: true, userGesture } }));
+      });
+    } finally { socket.close(); }
+  };
+  const panelView = () => panelEval(`({ site: document.querySelector("#site").textContent,
+    total: document.querySelector("#total").textContent, hidden: document.querySelector("#blocked").hidden,
+    hosts: [...document.querySelectorAll("#blocked li[data-host]")].map((n) => n.dataset.host),
+    names: [...document.querySelectorAll("#blocked .server")].map((n) => [n.querySelector(".host").textContent, n.querySelector(".kind").textContent]),
+    grouped: [...document.querySelectorAll("#breakdown li[data-group]:has(details)")].map((li) => li.dataset.group).join(","),
+    flat: !document.querySelector("#sources-box").hidden, note: document.querySelector("#count-note").textContent,
+    switchLabel: document.querySelector("#switch-label").textContent,
+    checked: document.querySelector("#site-switch").getAttribute("aria-checked"),
+    refresh: Boolean(document.querySelector("#refresh-count")), keep: globalThis.__keep ?? null,
+    status: document.querySelector("#status").textContent,
+    seeBlocked: !document.querySelector("#see-blocked-box").hidden, reload: Boolean(document.querySelector("#reload-box:not([hidden])")),
+    breakdown: !document.querySelector("#breakdown").hidden,
+    detail: Boolean(document.querySelector("#blocked .server-detail:not([hidden])")) })`, false);
+  const waitPanel = async (check, label) => {
+    const deadline = Date.now() + 10000;
+    let view;
+    do {
+      view = await panelView().catch(() => undefined);
+      if (view && check(view)) return view;
+      await delay(100);
+    } while (Date.now() < deadline);
+    assert.fail(`${label}: ${JSON.stringify(view)}`);
+  };
+  return { panelEval, panelView, waitPanel };
 }
 const profile = join(scratch, "profile");
 await copyBuild(extensionPath);
@@ -155,7 +202,7 @@ try {
   const restricted = await chromium.launchPersistentContext(join(scratch, "no-grant"), {
     channel: "chromium", headless: true, args: [
       `--disable-extensions-except=${original}`, `--load-extension=${original}`, "--enable-unsafe-extension-debugging",
-      "--host-resolver-rules=MAP * 127.0.0.1", "--no-proxy-server",
+      "--host-resolver-rules=MAP * 127.0.0.1", "--no-proxy-server", "--remote-debugging-port=0",
     ],
   });
   try {
@@ -210,6 +257,45 @@ try {
     assert.ok(custom > 0);
     const title = await waitForTitle(worker, id, `Potential threats: not checked · Other: ${custom}\n`);
     assert.match(title, /news\.test\n\d+ requests? blocked at last check/);
+
+    // Issue #21: automatic reads use up Chrome's limit on reading matched rules (about 20 per 10 minutes for the
+    // whole extension). A click on the shield is exempt, so it must count the page anyway: with the panel
+    // already open, and when the click opens the panel.
+    const { panelEval, waitPanel } = await panelTools(join(scratch, "no-grant"), new URL(worker.url()).host);
+    const shown = await waitPanel((v) => /^\d+ requests? blocked on this page$/.test(v.total) && v.seeBlocked, "first click counts");
+    const before = Number(shown.total.split(" ")[0]);
+    let reads = 0;
+    let refusal = "";
+    while (!refusal && reads++ < 40) {
+      refusal = await worker.evaluate((tabId) => chrome.declarativeNetRequest.getMatchedRules({ tabId })
+        .then(() => "", (error) => error.message), id);
+    }
+    assert.match(refusal, /MAX_GETMATCHEDRULES/, "negative control: automatic reads are refused now");
+    // Count the panel's own reads. Whether Chrome lets a panel read just after a click varies (this harness gives
+    // the panel a user activation), so the panel must use the read the worker made during the click.
+    await panelEval(`(() => { const api = chrome.declarativeNetRequest; const read = api.getMatchedRules.bind(api);
+      globalThis.__reads = 0; api.getMatchedRules = (...args) => { globalThis.__reads++; return read(...args); }; return true; })()`, false);
+    const blockOne = async (n) => {
+      const hit = site.waitForEvent("requestfailed", (r) => r.url().endsWith(`/count.png?n=${n}`));
+      await site.evaluate(([port, n]) => document.body.append(Object.assign(new Image(), { src: `http://ads.test:${port}/count.png?n=${n}` })),
+        [address.port, n]);
+      assert.equal((await hit).failure().errorText, "net::ERR_BLOCKED_BY_CLIENT");
+    };
+    await blockOne(1);
+    await browserSession.send("Extensions.triggerAction", { id: new URL(worker.url()).host, targetId: target.targetId });
+    let counted = await waitPanel((v) => v.total === `${before + 1} requests blocked on this page`, "click with the panel open");
+    assert.doesNotMatch(`${counted.total} ${counted.note}`, /paused|last check|Click the shield/);
+    assert.equal(await panelEval("globalThis.__reads", false), 0, "the panel showed the click's own read");
+    assert.match(await waitForTitle(worker, id, `${before + 1} requests blocked at last check`), /Other: /);
+    // Close the panel; the next click opens it and must show that click's counts without reading again.
+    await panelEval("window.close()");
+    await options.waitForFunction(async () =>
+      (await chrome.runtime.getContexts({ contextTypes: ["SIDE_PANEL"] })).length === 0, null, { timeout: 10000 });
+    await blockOne(2);
+    await browserSession.send("Extensions.triggerAction", { id: new URL(worker.url()).host, targetId: target.targetId });
+    counted = await waitPanel((v) => v.total === `${before + 2} requests blocked on this page`, "click that opens the panel");
+    assert.ok(counted.breakdown && counted.seeBlocked);
+    assert.doesNotMatch(counted.note, /paused|last check/);
     const panel = await restricted.newPage();
     await panel.goto(`chrome-extension://${new URL(worker.url()).host}/panel.html?tabId=${id}`);
     await panel.locator("#breakdown").waitFor();
@@ -222,6 +308,173 @@ try {
     console.log("PASS unmodified toolbar grant, real side panel, statistics and menu registration");
   } finally {
     await restricted.close();
+  }
+
+  // Save settings from an extension page, retrying while install-time setup saves concurrently.
+  const saveFrom = (page, change) => page.evaluate(async (change) => {
+    for (let attempt = 0; ; attempt++) {
+      const { settings } = await chrome.runtime.sendMessage({ type: "GET_STATE" });
+      const next = { ...settings, ...change, lists: { ...settings.lists, ...change.lists } };
+      const response = await chrome.runtime.sendMessage({ type: "SAVE_SETTINGS", settings: next });
+      if (response?.ok) return;
+      if (attempt > 10) throw new Error(response?.error);
+      await new Promise((done) => setTimeout(done, 200));
+    }
+  }, change);
+  const launchWith = (dir, profileDir) => chromium.launchPersistentContext(profileDir, {
+    channel: "chromium", headless: true, args: [
+      `--disable-extensions-except=${dir}`, `--load-extension=${dir}`, "--enable-unsafe-extension-debugging",
+      "--host-resolver-rules=MAP * 127.0.0.1", "--no-proxy-server", "--remote-debugging-port=0",
+    ],
+  });
+  const optionsOf = async (browserContext, extId) => {
+    const page = browserContext.pages().find((p) => p.url().endsWith("/options.html")) ?? await browserContext.newPage();
+    if (!page.url().endsWith("/options.html")) await page.goto(`chrome-extension://${extId}/options.html`);
+    return page;
+  };
+
+  // Issues #20 and #21: with access to one site only (saving a hide asks for it), Chrome reports that site's own
+  // blocked requests but not other servers'. That partial log must never replace the counts from the shield.
+  const siteOnlyDir = join(scratch, "site-only");
+  await copyBuild(siteOnlyDir);
+  const siteOnlyManifest = JSON.parse(await readFile(join(siteOnlyDir, "manifest.json"), "utf8"));
+  siteOnlyManifest.host_permissions = ["http://news.test/*"];
+  await writeFile(join(siteOnlyDir, "manifest.json"), JSON.stringify(siteOnlyManifest));
+  const siteOnlyProfile = join(scratch, "site-only-profile");
+  const siteOnly = await launchWith(siteOnlyDir, siteOnlyProfile);
+  try {
+    const worker = siteOnly.serviceWorkers()[0] ?? await siteOnly.waitForEvent("serviceworker");
+    const extId = new URL(worker.url()).host;
+    const { panelView, waitPanel } = await panelTools(siteOnlyProfile, extId);
+    const setup = await optionsOf(siteOnly, extId);
+    await saveFrom(setup, { setupComplete: true, customFilters: "||ads.test^$image\n/promo.png$image" });
+    const site = await siteOnly.newPage();
+    await site.goto(origin);
+    await site.bringToFront();
+    const tabId = await worker.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)?.id, site.url());
+    const addImage = async (url) => {
+      const hit = site.waitForEvent("requestfailed", (r) => r.url() === url);
+      await site.evaluate((src) => document.body.append(Object.assign(new Image(), { src })), url);
+      assert.equal((await hit).failure().errorText, "net::ERR_BLOCKED_BY_CLIENT");
+    };
+    const logTotal = () => worker.evaluate(async (id) => (await chrome.storage.session.get(`blocks:${id}`))[`blocks:${id}`]?.total ?? 0, tabId);
+    await addImage(`http://ads.test:${address.port}/count.png?n=1`);
+    await addImage(`http://news.test:${address.port}/promo.png?n=1`);
+    const deadline = Date.now() + 5000;
+    while (await logTotal() < 1 && Date.now() < deadline) await delay(100);
+    assert.equal(await logTotal(), 1, "negative control: Chrome reported only the first-party block");
+    const browserSession = await siteOnly.browser().newBrowserCDPSession();
+    const target = (await browserSession.send("Target.getTargets", { filter: [{ type: "tab" }] })).targetInfos.find((t) => t.url === site.url());
+    await browserSession.send("Extensions.triggerAction", { id: extId, targetId: target.targetId });
+    await waitPanel((v) => v.site === "news.test", "panel opens");
+    const matchedNow = (await worker.evaluate((id) => chrome.declarativeNetRequest.getMatchedRules({ tabId: id }), tabId)).rulesMatchedInfo.length;
+    assert.ok(matchedNow >= 3, `the click shares all matched rules (${matchedNow})`);
+    const clicked = `${matchedNow} requests blocked on this page`;
+    let view = await waitPanel((v) => v.total === clicked && v.seeBlocked && v.breakdown, "counts from the click");
+    // Another first-party block reaches the open panel as a partial log; it stays on the click's counts.
+    await addImage(`http://news.test:${address.port}/promo.png?n=2`);
+    while (await logTotal() < 2 && Date.now() < deadline + 5000) await delay(100);
+    await delay(600);
+    view = await panelView();
+    assert.deepEqual([view.total, view.seeBlocked, view.breakdown, view.flat], [clicked, true, true, false], "a partial log is not live");
+    // Same-site navigation keeps Chrome's grant from the click: the panel counts the new page by itself.
+    await site.goto(`${origin}/?again`);
+    view = await waitPanel((v) => v.total === "1 request blocked on this page", "same-site navigation counts");
+    assert.ok(view.seeBlocked && view.breakdown, JSON.stringify(view));
+    for (const until = Date.now() + 3000; await logTotal() !== 0 && Date.now() < until;) await delay(100);
+    assert.equal(await logTotal(), 0, "negative control: the partial log of the new page saw nothing");
+    // Another site: Chrome withholds counts until a click, which then counts it.
+    await site.goto(`http://othernews.test:${address.port}/`);
+    view = await waitPanel((v) => v.site === "othernews.test" && v.total === "Click the shield to count", "other site");
+    assert.match(view.note, /after you click the StanBlocksAds shield/);
+    const other = (await browserSession.send("Target.getTargets", { filter: [{ type: "tab" }] })).targetInfos.find((t) => t.url === site.url());
+    await browserSession.send("Extensions.triggerAction", { id: extId, targetId: other.targetId });
+    await waitPanel((v) => v.total === "1 request blocked on this page" && v.breakdown, "click on the other site");
+    await browserSession.detach();
+    console.log("PASS access to one site: partial logs never replace the shield's counts; same-site and cross-site navigation");
+  } finally {
+    await siteOnly.close();
+  }
+
+  // Issue #20: an update turns the bundled lists back to the manifest's defaults and drops page scripts until the
+  // new version starts. Protection follows the user's settings again, and a page opened before the update says to
+  // reload it instead of "Nothing blocked on this page yet".
+  const updateDir = join(scratch, "update");
+  await copyBuild(updateDir);
+  const updateManifest = JSON.parse(await readFile(join(updateDir, "manifest.json"), "utf8"));
+  assert.deepEqual(updateManifest.declarative_net_request.rule_resources.filter((r) => r.enabled).map((r) => r.id),
+    ["ads", "trackers"], "the default lists are on before the worker starts");
+  updateManifest.host_permissions = updateManifest.optional_host_permissions;
+  delete updateManifest.optional_host_permissions;
+  await writeFile(join(updateDir, "manifest.json"), JSON.stringify(updateManifest));
+  const updating = await launchWith(updateDir, join(scratch, "update-profile"));
+  try {
+    const oldWorker = updating.serviceWorkers()[0] ?? await updating.waitForEvent("serviceworker");
+    const extId = new URL(oldWorker.url()).host;
+    const rulesets = (worker) => worker.evaluate(async () => (await chrome.declarativeNetRequest.getEnabledRulesets()).sort().join());
+    // A user who turned the tracker list off: the manifest's default would turn it back on.
+    await saveFrom(await optionsOf(updating, extId), { setupComplete: true, customFilters: "||ads.test^$image", lists: { trackers: false } });
+    assert.equal(await rulesets(oldWorker), "ads");
+    const old = await updating.newPage();
+    await old.goto(origin);
+    const oldTab = await oldWorker.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)?.id, old.url());
+    updateManifest.version = `${updateManifest.version}.1`;
+    await writeFile(join(updateDir, "manifest.json"), JSON.stringify(updateManifest));
+    const browserSession = await updating.browser().newBrowserCDPSession();
+    await browserSession.send("Extensions.loadUnpacked", { path: updateDir });
+    let worker;
+    for (let i = 0; i < 200 && !worker; i++) {
+      for (const w of updating.serviceWorkers()) {
+        if (w !== oldWorker && await w.evaluate(() => chrome.runtime.getManifest().version).catch(() => "") === updateManifest.version) worker = w;
+      }
+      if (!worker) await delay(50);
+    }
+    assert.ok(worker, "the updated version started");
+    const settled = async () => worker.evaluate(async () => ({
+      rulesets: (await chrome.declarativeNetRequest.getEnabledRulesets()).sort().join(),
+      scripts: (await chrome.scripting.getRegisteredContentScripts()).map((s) => s.id).sort().join(),
+      stale: (await chrome.storage.session.get("staleTabs")).staleTabs ?? [],
+      dynamic: (await chrome.declarativeNetRequest.getDynamicRules()).length,
+    }));
+    let state;
+    for (let i = 0; i < 100; i++) {
+      state = await settled();
+      if (state.rulesets === "ads" && state.scripts.includes("saved-cosmetics") && state.stale.includes(oldTab)) break;
+      await delay(100);
+    }
+    assert.equal(state.rulesets, "ads", `the user's lists again, trackers off: ${JSON.stringify(state)}`);
+    assert.ok(state.scripts.includes("saved-cosmetics") && state.dynamic > 0, JSON.stringify(state));
+    assert.deepEqual(state.stale, [oldTab], "only the page opened before the update is marked");
+    // A page opened after the update: ads blocked, the tracker this user allows loads.
+    const fresh = await updating.newPage();
+    await fresh.goto(`${origin}/?fresh`);
+    const loads = (host) => fresh.evaluate(([host, port]) => new Promise((done) => {
+      const img = Object.assign(new Image(), { src: `http://${host}:${port}/pixel.png` });
+      img.onload = () => done(true);
+      img.onerror = () => done(false);
+    }), [host, address.port]);
+    assert.equal(await loads("adserver.test"), false, "the ad list blocks after the update");
+    assert.equal(await loads("tracker.test"), true, "the tracker list stays off as the user chose");
+    const freshTab = await worker.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)?.id, fresh.url());
+    const panel = await updating.newPage();
+    await panel.goto(`chrome-extension://${extId}/panel.html?tabId=${freshTab}`);
+    await panel.waitForFunction(() => document.querySelector("#total").textContent === "2 requests blocked on this page");
+    assert.ok(await panel.locator("#reload-page").isHidden(), "negative control: a page opened after the update counts normally");
+    await panel.goto(`chrome-extension://${extId}/panel.html?tabId=${oldTab}`);
+    await panel.waitForFunction(() => document.querySelector("#total").textContent === "Reload to count this page");
+    assert.match(await panel.textContent("#count-note"), /opened before StanBlocksAds was installed or updated/);
+    await panel.click("#hidden-here summary");
+    await panel.waitForFunction(() => /Reload it to list what is hidden/.test(document.querySelector("#hidden-note").textContent));
+    const reloaded = old.waitForEvent("load");
+    await panel.click("#reload-page");
+    await reloaded;
+    await panel.waitForFunction(() => document.querySelector("#total").textContent === "1 request blocked on this page");
+    assert.ok(await panel.locator("#reload-box").isHidden());
+    await panel.waitForFunction(() => /^\(\d+\)$/.test(document.querySelector("#hidden-count").textContent));
+    await browserSession.detach();
+    console.log("PASS update: the user's lists restored, saved rules kept, pages opened before the update say to reload and count after it");
+  } finally {
+    await updating.close();
   }
 
   // Release permissions plus granted site access (what Settings asks for), no feedback permission:
@@ -242,45 +495,7 @@ try {
   try {
     let worker = live.serviceWorkers()[0] ?? await live.waitForEvent("serviceworker");
     const extId = new URL(worker.url()).host;
-    const debugPort = (await readFile(join(releaseProfile, "DevToolsActivePort"), "utf8")).split("\n")[0];
-    const panelEval = async (expression) => {
-      const targets = await (await fetch(`http://127.0.0.1:${debugPort}/json`)).json();
-      const target = targets.find((t) => t.url.startsWith(`chrome-extension://${extId}/panel.html`));
-      if (!target) return undefined;
-      const socket = new WebSocket(target.webSocketDebuggerUrl);
-      await new Promise((done, fail) => { socket.onopen = done; socket.onerror = fail; });
-      try {
-        return await new Promise((done) => {
-          socket.onmessage = (event) => {
-            const data = JSON.parse(event.data);
-            if (data.id === 1) done(data.result?.result?.value);
-          };
-          socket.send(JSON.stringify({ id: 1, method: "Runtime.evaluate",
-            params: { expression, returnByValue: true, awaitPromise: true, userGesture: true } }));
-        });
-      } finally { socket.close(); }
-    };
-    const panelView = () => panelEval(`({ site: document.querySelector("#site").textContent,
-      total: document.querySelector("#total").textContent, hidden: document.querySelector("#blocked").hidden,
-      hosts: [...document.querySelectorAll("#blocked li[data-host]")].map((n) => n.dataset.host),
-      names: [...document.querySelectorAll("#blocked .server")].map((n) => [n.querySelector(".host").textContent, n.querySelector(".kind").textContent]),
-      grouped: [...document.querySelectorAll("#breakdown li[data-group]:has(details)")].map((li) => li.dataset.group).join(","),
-      flat: !document.querySelector("#sources-box").hidden, note: document.querySelector("#count-note").textContent,
-      switchLabel: document.querySelector("#switch-label").textContent,
-      checked: document.querySelector("#site-switch").getAttribute("aria-checked"),
-      refresh: Boolean(document.querySelector("#refresh-count")), keep: globalThis.__keep ?? null,
-      status: document.querySelector("#status").textContent,
-      detail: Boolean(document.querySelector("#blocked .server-detail:not([hidden])")) })`);
-    const waitPanel = async (check, label) => {
-      const deadline = Date.now() + 10000;
-      let view;
-      do {
-        view = await panelView().catch(() => undefined);
-        if (view && check(view)) return view;
-        await delay(100);
-      } while (Date.now() < deadline);
-      assert.fail(`${label}: ${JSON.stringify(view)}`);
-    };
+    const { panelEval, panelView, waitPanel } = await panelTools(releaseProfile, extId);
     const setup = live.pages().find((p) => p.url().endsWith("/options.html")) ?? await live.newPage();
     if (!setup.url().endsWith("/options.html")) await setup.goto(`chrome-extension://${extId}/options.html`);
     await assertRelease(setup, "footer .made");
@@ -353,6 +568,8 @@ try {
     await site.evaluate(() => history.pushState({}, "", "/spa-route"));
     await site.goto(`http://othernews.test:${address.port}/nested`);
     view = await waitPanel((v) => v.total === "1 request blocked on this page" && v.keep === 1, "same-site navigation");
+    // Chrome still withholds them here, without the panel asking again: the hint stays.
+    assert.match(view.note, /Click the shield to sort them into ads and trackers\./);
 
     // Stop only the extension worker, then block a new request: the panel reconnects and keeps counting.
     const swTarget = (await browserSession.send("Target.getTargets")).targetInfos

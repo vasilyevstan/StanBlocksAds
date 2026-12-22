@@ -40,8 +40,13 @@ export function countBlocks(matches: chrome.declarativeNetRequest.MatchedRuleInf
 // `times` holds when each request was blocked, so it can be paired with the rule that blocked it.
 // `paths` keeps a few blocked file paths (never query strings) so the panel can show what was blocked.
 export type BlockedSource = { host: string; type: string; frameId: number; count: number; times?: number[]; paths?: string[]; morePaths?: boolean };
-// `timed` counts the times kept across all sources; `pathCount` the paths kept per server.
-export type BlockLog = { total: number; sources: Record<string, BlockedSource>; timed?: number; pathCount?: Record<string, number> };
+// `timed` counts the times kept across all sources; `pathCount` the paths kept per server; `since` is when this page's log began.
+export type BlockLog = { total: number; sources: Record<string, BlockedSource>; timed?: number; pathCount?: Record<string, number>; since?: number };
+// Chrome reports blocks only from sites StanBlocksAds can access. A page's log is complete, so it can be shown
+// as the live count, only when it began after StanBlocksAds last gained access to all sites.
+export function completeLog(allSites: boolean, log: BlockLog, accessChangedAt: number): boolean {
+  return allSites && log.since !== undefined && log.since > accessChangedAt;
+}
 // `morePaths` is set when other files were blocked than the paths kept.
 export type BlockedHost = { host: string; count: number; types: string[]; frameIds: number[]; paths: string[]; morePaths?: boolean };
 

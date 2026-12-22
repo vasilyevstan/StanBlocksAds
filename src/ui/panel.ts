@@ -31,6 +31,10 @@ let draftText = "";
 let previewing = false;
 let inferred = false;
 let live = false;
+// This page opened before StanBlocksAds was installed or updated: it has no counts until it loads again.
+let stale = false;
+// Counts the next page load: results read for an earlier page are dropped.
+let pageGen = 0;
 let blocks: { total: number; hosts: BlockedHost[]; sources: BlockedSource[] } | undefined;
 let allowFrame: number | undefined;
 let allowRequested = false;
@@ -385,12 +389,20 @@ function renderBlocks(): void {
   box.hidden = !page || paused || (!stats && !allowRequested);
   if (box.hidden) return;
   $("total").hidden = !stats;
+  $("reload-box").hidden = !stale;
+  if (stale) {
+    $("total").textContent = "Reload to count this page";
+    $("count-note").textContent = "This page opened before StanBlocksAds was installed or updated, so it has no counts for it.";
+    for (const id of ["breakdown", "see-blocked-box", "sources-box"]) $(id).hidden = true;
+    return;
+  }
   $("see-blocked-box").hidden = live;
   if (!live) {
     $("sources-box").hidden = !allowRequested;
     $("allow-help").textContent = "To see what was blocked and allow it, choose Show what was blocked.";
     $("sources").replaceChildren();
     $("more-sources").hidden = true;
+    renderLastCheck();
     return;
   }
   const total = blocks?.total ?? 0;
@@ -411,7 +423,7 @@ function renderBlocks(): void {
     sorted && hosts.length ? "Open a type to see its servers. Allow one if something on the page is missing; the page reloads." : "",
     "Blocked downloads only; hidden items are not counted.",
     sorted?.waiting ? "Click the shield to sort new blocks." : "",
-    !sorted && sortRefused && hosts.length ? "Click the shield to sort them into ads and trackers." : "",
+    !sorted && (countProblem || readRefused) && hosts.length ? "Click the shield to sort them into ads and trackers." : "",
     sorted && panelSettings?.subscriptions.some((s) => s.id === "threats") ? "A threat match does not mean infection." : "",
   ].filter(Boolean).join(" ");
 }
@@ -419,6 +431,42 @@ $("more-sources").addEventListener("click", () => {
   showAll = !showAll;
   renderBlocks();
 });
+$("reload-page").addEventListener("click", () => {
+  if (ready()) void chrome.tabs.reload(tabId).catch((error: unknown) => showStatus(String(error), true));
+});
+
+// Without access to all sites, Chrome's matched rules are the only count: shown from the last read for this page.
+function renderLastCheck(): void {
+  // With statistics off the box only appears to allow something, without counts.
+  if (!(panelSettings?.controls.panelCount ?? true)) {
+    $("breakdown").hidden = true;
+    $("count-note").textContent = "";
+    return;
+  }
+  if (!matched) {
+    $("breakdown").hidden = true;
+    const counting = !countProblem && !readRefused;
+    $("total").textContent = counting ? "Counting…" : "Click the shield to count";
+    $("count-note").textContent = counting ? "" : countProblem === "limited"
+      ? "Chrome limits how often StanBlocksAds can check by itself. Click the StanBlocksAds shield in the toolbar to count this page."
+      : "Chrome shares counts for this page after you click the StanBlocksAds shield in the toolbar. For live counts, give StanBlocksAds access to websites in Settings.";
+    return;
+  }
+  const count = countBlocks(matched.matches, matched.lists);
+  const threatsOn = panelSettings?.subscriptions.some((s) => s.id === "threats");
+  renderBreakdown({ ...count, unsorted: 0 });
+  $("breakdown").hidden = false;
+  $("total").textContent = `${plural(count.total, "request", "requests")} blocked on this page`;
+  $("count-note").textContent = ["Blocked downloads only; hidden items are not counted.",
+    threatsOn ? "A threat match does not mean infection." : "Turn on the threat list in Extra filters for threat counts.",
+    countProblem ? "These are the counts from the last check. Click the shield to update them." : ""].filter(Boolean).join(" ");
+}
+
+function updateTitle(): void {
+  if (!ready() || !panelSettings || !panelSettings.controls.panelCount) return;
+  const check = matched ? countBlocks(matched.matches, matched.lists) : countProblem === "limited" ? "limited" : "unavailable";
+  void chrome.action.setTitle({ tabId, title: toolbarTitle(page!, panelSettings, check) }).catch(() => undefined);
+}
 
 $("see-blocked").addEventListener("click", async () => {
   try {
@@ -433,19 +481,37 @@ $("see-blocked").addEventListener("click", async () => {
   }
 });
 
-async function loadBlocks(): Promise<void> {
-  if (!ready()) return;
-  const response = await chrome.runtime.sendMessage({ type: "GET_TAB_BLOCKS", tabId }).catch(() => undefined);
+// Returns whether a click on the shield or a StanBlocksAds menu already read the counts for this page.
+async function loadBlocks(): Promise<boolean> {
+  if (!ready()) return false;
+  const gen = pageGen;
+  const id = tabId;
+  const response = await chrome.runtime.sendMessage({ type: "GET_TAB_BLOCKS", tabId: id }).catch(() => undefined);
+  if (gen !== pageGen || id !== tabId) return false;
   live = Boolean(response?.live);
   blocks = response?.blocks;
+  stale = Boolean(response?.stale);
+  const check = response?.check as { at: number; matches?: chrome.declarativeNetRequest.MatchedRuleInfo[] } | undefined;
+  if (check?.matches) {
+    readRefused = false;
+    await keepCounts(check.matches, check.at, gen).catch(() => undefined);
+  } else if (check) countProblem = "refused";
   renderBlocks();
+  return Boolean(check);
 }
 
-let snapshot = 0;
-// Chrome's matched rules from the last read, used to sort live blocks by type; unset while Chrome does not share them.
-let matched: { matches: chrome.declarativeNetRequest.MatchedRuleInfo[]; lists: ListInfo[] } | undefined;
-// Chrome refused the last read because the shield was not clicked on this page.
-let sortRefused = false;
+// Chrome's matched rules from the newest read for this page, used to count and sort blocks by type.
+// An older or failed read never replaces them; a new page starts without.
+let matched: { at: number; matches: chrome.declarativeNetRequest.MatchedRuleInfo[]; lists: ListInfo[] } | undefined;
+// Why the last read failed: Chrome's limit on reads, or no click on the shield for this page.
+let countProblem: "limited" | "refused" | undefined;
+// Chrome refused a read on this tab. Only a click on the shield or a StanBlocksAds menu lets it share them again,
+// so the panel doesn't spend Chrome's limited reads until then.
+let readRefused = false;
+let reportLists: Promise<ListInfo[]> | undefined;
+const listInfo = () => reportLists ??= fetch("report.json").then((response) => response.json())
+  .then((report) => report.lists as ListInfo[])
+  .catch((error: unknown) => { reportLists = undefined; throw error; });
 let breakdownAt = 0;
 let breakdownTimer: ReturnType<typeof setTimeout> | undefined;
 let breakdownRetries = 0;
@@ -465,53 +531,35 @@ function resetBreakdownRetries(): void {
   breakdownTimer = undefined;
 }
 
+async function keepCounts(matches: chrome.declarativeNetRequest.MatchedRuleInfo[], at: number, gen: number): Promise<void> {
+  const lists = await listInfo();
+  if (gen !== pageGen || (matched && matched.at > at)) return;
+  matched = { at, matches, lists };
+  breakdownAt = Math.max(breakdownAt, at);
+  countProblem = undefined;
+  renderBlocks();
+  if (!live) updateTitle();
+}
+
 // Chrome only shares matched rules, and so the split by list, after a click on the shield (activeTab).
 // Without site access this is also the only source of the total.
 async function showBreakdown(): Promise<void> {
-  if (!ready() || paused || !panelSettings?.controls.panelCount) return;
-  const request = ++snapshot;
+  if (!ready() || paused || stale || readRefused || !panelSettings?.controls.panelCount) return;
+  const gen = pageGen;
   const id = tabId;
-  breakdownAt = Date.now();
+  const at = breakdownAt = Date.now();
   try {
-    const [matches, report] = await Promise.all([
-      chrome.declarativeNetRequest.getMatchedRules({ tabId: id }),
-      fetch("report.json").then((response) => response.json()),
-    ]);
-    if (request !== snapshot || !panelSettings) return;
-    sortRefused = false;
-    if (live) {
-      matched = { matches: matches.rulesMatchedInfo, lists: report.lists };
-      return renderBlocks();
-    }
-    const count = countBlocks(matches.rulesMatchedInfo, report.lists);
-    const threatsOn = panelSettings.subscriptions.some((s) => s.id === "threats");
-    renderBreakdown({ ...count, unsorted: 0 });
-    $("breakdown").hidden = false;
-    $("total").textContent = `${plural(count.total, "request", "requests")} blocked on this page`;
-    $("count-note").textContent = `Blocked downloads only; hidden items are not counted. ${threatsOn
-      ? "A threat match does not mean infection." : "Turn on the threat list in Extra filters for threat counts."}`;
-    await chrome.action.setTitle({ tabId: id, title: toolbarTitle(page!, panelSettings, count) }).catch(() => undefined);
-    renderBlocks();
+    const { rulesMatchedInfo } = await chrome.declarativeNetRequest.getMatchedRules({ tabId: id });
+    if (id === tabId) await keepCounts(rulesMatchedInfo, at, gen);
   } catch (error) {
-    if (request !== snapshot) return;
+    if (id !== tabId) return;
     const limited = /quota|MAX_GETMATCHEDRULES/i.test(String(error));
-    // A quota error keeps the last sort; new blocks wait under "Not sorted yet".
-    if (live) {
-      if (!limited) {
-        matched = undefined;
-        sortRefused = true;
-      }
-      return renderBlocks();
-    }
-    $("breakdown").hidden = true;
-    $("total").textContent = limited ? "Counts paused for a moment" : "Click the shield to count";
-    $("count-note").textContent = limited
-      ? "Chrome limits how often counts can be read. They update on the next click of the shield."
-      : "Chrome shares counts for this page after you click the StanBlocksAds shield in the toolbar. For live counts, give StanBlocksAds access to websites in Settings.";
-    if (panelSettings && page) {
-      await chrome.action.setTitle({ tabId: id, title: toolbarTitle(page, panelSettings, limited ? "limited" : "unavailable") })
-        .catch(() => undefined);
-    }
+    if (!limited) readRefused = true;
+    if (gen !== pageGen) return;
+    // Counts already read for this page stay; the note says they are from the last check.
+    countProblem = limited ? "limited" : "refused";
+    renderBlocks();
+    if (!live && !matched) updateTitle();
   }
 }
 
@@ -587,10 +635,15 @@ let allHidden = false;
 
 async function loadHidden(): Promise<void> {
   if (ready() && !paused) {
+    const gen = pageGen;
+    let sections: HiddenSection[] | undefined;
     try {
       const response = await chrome.tabs.sendMessage(tabId, { type: "HIDDEN_SECTIONS", tabId }, { frameId: 0 });
-      hidden = Array.isArray(response?.sections) ? response.sections : [];
-    } catch { hidden = undefined; }
+      sections = Array.isArray(response?.sections) ? response.sections : [];
+    } catch { sections = undefined; }
+    // A reply from the page before a navigation is not this page's.
+    if (gen !== pageGen) return;
+    hidden = sections;
   }
   renderHidden();
 }
@@ -615,6 +668,7 @@ function renderHidden(): void {
     .sort((a, b) => Number(b.mine) - Number(a.mine));
   $("hidden-count").textContent = hidden ? `(${hidden.length})` : "";
   $("hidden-note").textContent = !cleanup ? "Page cleanup is off, so nothing is hidden. Turn it on in Settings → Protection."
+    : stale && !hidden ? "This page opened before StanBlocksAds was installed or updated. Reload it to list what is hidden."
     : !hidden ? "To list hidden sections, let StanBlocksAds access websites in Settings → Protection, then reload the page."
       : !rows.length ? "Nothing is hidden on this page."
         : "Peek outlines a section on the page until you press Peek again. Show again keeps it visible on this site.";
@@ -741,16 +795,24 @@ function connect(): void {
   const port = chrome.runtime.connect({ name: `editor:${tabId}` });
   editor = port;
   port.onMessage.addListener((message) => {
-    if (message.type === "PICK_CONTEXT") void pick(message);
+    // Each of these comes from a click, which also lets Chrome share this page's counts again.
+    if (["PICK_CONTEXT", "ALLOW_CONTEXT", "REFRESH_COUNTS"].includes(message.type)) readRefused = false;
+    if (message.type === "PICK_CONTEXT") {
+      void pick(message);
+      void loadBlocks();
+    }
     if (message.type === "ALLOW_CONTEXT") void showAllow(message.frameId);
     if (message.type === "BLOCKS") {
+      const wasLive = live;
       blocks = message.blocks;
-      live = true;
+      live = Boolean(message.live);
       renderBlocks();
+      if (wasLive && !live && !matched) void showBreakdown();
     }
     if (message.type === "REFRESH_COUNTS") {
       resetBreakdownRetries();
-      void loadBlocks().then(showBreakdown);
+      // The click already read this page's counts; read again only if that read is missing.
+      void loadBlocks().then((checked) => { if (!checked) void showBreakdown(); });
       void loadHidden();
     }
   });
@@ -797,8 +859,7 @@ async function start(): Promise<void> {
     $("site").textContent = hostname;
     connect();
     applyState(state.settings);
-    await loadBlocks();
-    void showBreakdown();
+    if (!await loadBlocks()) void showBreakdown();
     void loadHidden();
     const preview = state.preview;
     if (!paused && preview?.tabId === tabId && preview.site === hostname) {
@@ -1095,13 +1156,14 @@ chrome.tabs.onUpdated.addListener((id, change, tab) => {
   const url = change.url ?? (change.status ? tab.url : undefined);
   if (tabId < 0 && id === waitingTab && url && /^https?:/.test(url)) return location.reload();
   if (id !== tabId) return;
-  if (change.status === "loading" || change.url) {
-    snapshot++;
-    resetBreakdownRetries();
-  }
+  if (change.status === "loading" || change.url) resetBreakdownRetries();
   // A new document gets new matched rules and hides once it loads.
   if (change.status === "loading") {
+    pageGen++;
     matched = undefined;
+    countProblem = undefined;
+    stale = false;
+    renderBlocks();
     forgetHidden();
     // The new document has no picker running.
     picking = false;

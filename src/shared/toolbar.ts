@@ -16,7 +16,7 @@ export function toolbarTitle(page: URL, settings: Settings, check?: Check): stri
   if (!settings.controls.panelCount) {
     lines.push("Statistics are off. Click for page controls.");
   } else if (check === "limited") {
-    lines.push("Chrome limits frequent checks. Try Refresh later.");
+    lines.push("Chrome limits automatic checks. Click the shield to count this page.");
   } else if (check === "unavailable") {
     lines.push("Counts unavailable. Click the shield to check again.");
   } else if (!check) {
