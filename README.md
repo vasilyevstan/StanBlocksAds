@@ -23,7 +23,7 @@ loaded unpacked. It does not use telemetry, remote code, or account sync.
 Use the extension only on devices and browsers where its installation is
 permitted. To update, run `npm run build` again and press **Reload** on the
 extension. The build needs an internet connection. `npm run package` creates
-`StanBlocksAds-1.5.2.zip` from the last public-list build. Extract it before
+`StanBlocksAds-1.5.3.zip` from the last public-list build. Extract it before
 loading on a second permitted computer. Keep the previous directory for
 rollback: replace the files in place and reload. Device settings stay local.
 The footer of the side panel and Settings shows the installed version and when
@@ -125,10 +125,18 @@ that copy was built (local time), so you can tell which copy is running.
   the time the request was blocked; requests blocked after Chrome's last
   report wait under **Not sorted yet**, so the types always add up to the
   total. The panel re-reads twice while a page loads; after that a click on
-  the shield sorts new blocks, because Chrome limits these reads. Before a
-  click on the shield, the servers are listed without types. Without site
-  access, Chrome shares only counts, after a click on the shield, and
+  the shield sorts new blocks, because Chrome allows about 20 of these reads
+  per 10 minutes. A read made during the click on the shield (or on a
+  StanBlocksAds menu item) is never limited, so a click always counts the page;
+  when an automatic read is refused, the panel keeps the page's last counts.
+  Before a click on the shield, the servers are listed without types. Without
+  access to all websites (access to single sites only shows some of the
+  blocks), Chrome shares only counts, after a click on the shield, and
   **Show what was blocked** asks Chrome for access and reloads the page.
+  Pages that were already open when StanBlocksAds was installed or updated have
+  no counts or hidden list: the panel says **Reload to count this page**. On an
+  update Chrome turns the bundled lists back to their defaults (ads and
+  trackers on) until the new version applies your own choice a moment later.
   Counts exclude allows and hidden elements and count repeated requests, not
   unique domains. No feedback permission is used.
   **Hidden on this page** lists the sections hidden here, yours first. **Peek**
@@ -206,7 +214,10 @@ npm run benchmark
 CI first builds synthetic lists with `npm run build -- --fixtures`, then
 rebuilds and tests current lists. The browser suite checks an unchanged
 install without site access (including a real Chrome toolbar invocation over the
-isolated test browser's local debugging pipe), the real side panel with release
+isolated test browser's local debugging pipe, and counting by a click with
+Chrome's read limit used up), access to a single site (partial live logs never
+replace the click's counts), an in-place update with a page open (your lists
+restored, **Reload to count this page**), the real side panel with release
 permissions plus granted site access (live counts across navigation, a worker
 restart and a new tab, server details, Allow and Undo, the site switch, and
 hidden sections), and a disposable editor harness with test-only permissions

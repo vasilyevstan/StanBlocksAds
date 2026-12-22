@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS, getSettings, pausedEntry, protection, siteExcluded } from "../../src/shared/settings.js";
-import { blockedHosts, recordBlock, type BlockLog } from "../../src/shared/stats.js";
+import { blockedHosts, completeLog, recordBlock, type BlockLog } from "../../src/shared/stats.js";
 import { blockedWhat, compactTrackerDb, describeHost } from "../../src/shared/entities.js";
 import { addLine, blockingRule, hideSources, hostFromInput, insertLine, readRules, removeLine } from "../../src/shared/my-rules.js";
 import { convertFilters } from "../../src/shared/filters.js";
@@ -26,7 +26,10 @@ describe("shield tooltip", () => {
     const listed = { ...DEFAULT_SETTINGS, subscriptions: [{ id: "threats", url: "x", network: 1, cosmetic: 0, updated: 0 }] } as typeof DEFAULT_SETTINGS;
     expect(toolbarTitle(page, listed, one)).toContain("Potential threats: 0");
     expect(toolbarTitle(page, DEFAULT_SETTINGS, "unavailable")).toContain("Counts unavailable");
-    expect(toolbarTitle(page, DEFAULT_SETTINGS, "limited")).toContain("Try Refresh later");
+    // Chrome's read limit never applies to a click on the shield, so that is what the tip offers.
+    const limited = toolbarTitle(page, DEFAULT_SETTINGS, "limited");
+    expect(limited).toContain("Click the shield to count this page.");
+    expect(limited).not.toMatch(/Refresh|paused/i);
   });
 
   it("never advertises unavailable controls or reports blocks on excluded pages", () => {
@@ -41,6 +44,18 @@ describe("shield tooltip", () => {
 });
 
 describe("live block log", () => {
+  it("is complete only with access to all sites, for a page that began loading after that access", () => {
+    const log: BlockLog = { total: 2, sources: {}, since: 2000 };
+    expect(completeLog(true, log, 0)).toBe(true);
+    expect(completeLog(true, log, 1999)).toBe(true);
+    // Access to one site, or a log begun before access to all sites, misses other sites' blocks.
+    expect(completeLog(false, log, 0)).toBe(false);
+    expect(completeLog(true, log, 2000)).toBe(false);
+    expect(completeLog(true, log, 2500)).toBe(false);
+    // A page opened before this version (or before the worker saw it load) has no start time.
+    expect(completeLog(true, { total: 0, sources: {} }, 0)).toBe(false);
+  });
+
   it("counts every block and keeps host, type, frame and file paths, never query strings", () => {
     const log: BlockLog = { total: 0, sources: {} };
     recordBlock(log, "https://ads.example/banner.png?user=secret#frag", "image", 0);
