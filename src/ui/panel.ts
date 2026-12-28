@@ -210,7 +210,7 @@ function hostName(host: string) {
 }
 
 function serverDetail(entry: BlockedHost, info: HostInfo | undefined, group: Group): HTMLElement[] {
-  const parts: HTMLElement[] = [];
+  const parts: HTMLElement[] = [paragraph(bold(plural(entry.count, "request", "requests")), " blocked from ", bold(entry.host), ".")];
   if (info?.company) {
     const country = info.country && regions?.of(info.country);
     parts.push(paragraph("Run by ", bold(info.company), country ? ` (${country}).` : "."));
@@ -224,20 +224,39 @@ function serverDetail(entry: BlockedHost, info: HostInfo | undefined, group: Gro
   }
   if (siteOf(entry.host) === siteOf(hostname)) parts.push(paragraph(`It’s part of ${siteOf(hostname)}, the site you’re on.`));
   if (group === "threats") parts.push(paragraph("A match does not mean your computer is infected."));
-  if (entry.paths.length) {
+  const requests = [...(entry.requests ?? [])].sort((a, b) => b.count - a.count || a.path.localeCompare(b.path) || a.type.localeCompare(b.type));
+  if (requests.length) {
     const files = document.createElement("ul");
     files.className = "files";
-    files.append(...entry.paths.slice(0, 5).map((path) => {
+    files.setAttribute("aria-label", `Blocked requests from ${entry.host}`);
+    files.append(...requests.map((request) => {
+      const item = document.createElement("li");
+      const code = document.createElement("code");
+      code.textContent = request.path;
+      const kind = document.createElement("span");
+      kind.className = "kind";
+      kind.textContent = blockedWhat(wording(group, info), [request.type]);
+      const count = document.createElement("span");
+      count.className = "count";
+      count.textContent = plural(request.count, "request", "requests");
+      item.append(code, kind, count);
+      return item;
+    }));
+    parts.push(paragraph(bold("Blocked requests"), " (paths without query strings)"), files);
+  } else if (entry.paths.length) {
+    const files = document.createElement("ul");
+    files.className = "files";
+    files.append(...entry.paths.map((path) => {
       const item = document.createElement("li");
       const code = document.createElement("code");
       code.textContent = path;
       item.append(code);
       return item;
     }));
-    const rest = entry.paths.length - 5;
-    const more = rest > 0 ? `and ${rest}${entry.morePaths ? "+" : ""} more` : entry.morePaths ? "and more" : "";
-    parts.push(paragraph(bold("Blocked files")), files, ...(more ? [paragraph(more)] : []));
+    parts.push(paragraph(bold("Previously recorded paths"), " (counts unavailable)"), files);
   }
+  const missing = entry.count - requests.reduce((sum, request) => sum + request.count, 0);
+  if (missing > 0) parts.push(paragraph(`${plural(missing, "request has", "requests have")} no recorded path details. Reload the page to start a fresh log; up to 50 path entries are kept per server and 1,000 per page. The same path in another frame or request type counts again toward these limits.`));
   if (info?.link) {
     const link = document.createElement("a");
     link.href = info.link;
@@ -361,14 +380,20 @@ function renderBreakdown(counts: Record<Group, number>, groups?: SortedBlocks["g
     const summary = document.createElement("summary");
     summary.className = "group-row";
     summary.dataset.group = group;
+    summary.dataset.focusKey = `group:${group}`;
+    summary.setAttribute("aria-label", `${label}: ${plural(count, "blocked request", "blocked requests")}`);
     summary.append(name, value);
+    const note = paragraph(`${plural(count, "request", "requests")} blocked across ${plural(hosts.length, "server", "servers")}.`);
+    note.className = "hint group-note";
+    const missing = count - hosts.reduce((sum, host) => sum + host.count, 0);
+    if (missing > 0) note.append(` ${plural(missing, "request has", "requests have")} no recorded server details.`);
     const list = document.createElement("ul");
     list.className = "sources";
     list.setAttribute("aria-label", `${label} blocked on ${hostname}`);
     const ordered = hereFirst(hosts);
     list.append(...(wholeGroups.has(group) ? ordered : ordered.slice(0, 8)).map((entry) => sourceItem(entry, allowed, group)));
-    details.append(summary, list);
-    if (ordered.length > 8) details.append(moreButton(group, ordered.length, label.toLowerCase()));
+    details.append(summary, note, list);
+    if (ordered.length > 8) details.append(moreButton(group, ordered.length, "servers"));
     item.append(details);
     return [item];
   }));
@@ -379,7 +404,7 @@ function renderSourceList(hosts: BlockedHost[]): void {
   const ordered = hereFirst(hosts);
   $("sources").replaceChildren(...(showAll ? ordered : ordered.slice(0, 8)).map((entry) => sourceItem(entry, allowed, "unsorted")));
   $("more-sources").hidden = ordered.length <= 8;
-  $("more-sources").textContent = showAll ? "Show fewer" : `Show all ${ordered.length}`;
+  $("more-sources").textContent = showAll ? "Show fewer" : `Show all ${ordered.length} servers`;
 }
 
 function renderBlocks(): void {
@@ -421,7 +446,8 @@ function renderBlocks(): void {
     : "Nothing was blocked on this page, so there is nothing to allow. If an ad space is hidden, turn blocking off for this site.";
   $("count-note").textContent = [
     sorted && hosts.length ? "Open a type to see its servers. Allow one if something on the page is missing; the page reloads." : "",
-    "Blocked downloads only; hidden items are not counted.",
+    "Counts are requests, not unique trackers or companies; repeated requests count separately. Hidden items are not counted.",
+    total > hosts.reduce((sum, host) => sum + host.count, 0) ? "Some requests have no recorded server details." : "",
     sorted?.waiting ? "Click the shield to sort new blocks." : "",
     !sorted && (countProblem || readRefused) && hosts.length ? "Click the shield to sort them into ads and trackers." : "",
     sorted && panelSettings?.subscriptions.some((s) => s.id === "threats") ? "A threat match does not mean infection." : "",
@@ -457,7 +483,7 @@ function renderLastCheck(): void {
   renderBreakdown({ ...count, unsorted: 0 });
   $("breakdown").hidden = false;
   $("total").textContent = `${plural(count.total, "request", "requests")} blocked on this page`;
-  $("count-note").textContent = ["Blocked downloads only; hidden items are not counted.",
+  $("count-note").textContent = ["Counts are requests, not unique trackers or companies; repeated requests count separately. Hidden items are not counted.",
     threatsOn ? "A threat match does not mean infection." : "Turn on the threat list in Extra filters for threat counts.",
     countProblem ? "These are the counts from the last check. Click the shield to update them." : ""].filter(Boolean).join(" ");
 }

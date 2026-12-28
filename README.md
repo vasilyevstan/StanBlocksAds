@@ -23,7 +23,7 @@ loaded unpacked. It does not use telemetry, remote code, or account sync.
 Use the extension only on devices and browsers where its installation is
 permitted. To update, run `npm run build` again and press **Reload** on the
 extension. The build needs an internet connection. `npm run package` creates
-`StanBlocksAds-1.5.3.zip` from the last public-list build. Extract it before
+`StanBlocksAds-1.5.4.zip` from the last public-list build. Extract it before
 loading on a second permitted computer. Keep the previous directory for
 rollback: replace the files in place and reload. Device settings stay local.
 The footer of the side panel and Settings shows the installed version and when
@@ -118,8 +118,15 @@ that copy was built (local time), so you can tell which copy is running.
   securepubads.g.doubleclick.net", with a count and **Allow** (adds
   `@@||server^$top=site` to My rules, reloads, Undo available). Open a row for
   who runs the server and where the company is based, what kind of service it
-  is, the blocked file paths (up to five per server, never query strings) and
-  a link to the company's privacy page. Servers missing from the database say
+  is, and each recorded request path with its resource type and blocked count,
+  plus a link to the company's privacy page. Up to 50 path entries per server
+  and 1,000 per page are retained; the same path in another frame or request
+  type counts again toward these limits. Query strings, fragments and
+  semicolon-delimited path parameters are omitted; any
+  requests without recorded path details are explicitly counted. Counts are
+  requests, not distinct trackers or companies: nine requests to one LinkedIn
+  server appear as one server with nine blocks, with endpoint counts underneath.
+  Servers missing from the database say
   why your lists block them. Each
   blocked request is sorted by pairing the time Chrome matched a rule with
   the time the request was blocked; requests blocked after Chrome's last

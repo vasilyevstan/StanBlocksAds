@@ -105,6 +105,10 @@ body.panel { min-height: 100vh; }
 .server-detail a:hover { color: var(--signal); }
 .server-detail a:focus-visible { outline: 3px solid var(--good); outline-offset: 2px; }
 .files { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 2px; }
+#blocked .files li { grid-template-columns: minmax(0, 1fr) auto; align-items: start; padding: 6px 0; }
+.files code { grid-column: 1 / -1; }
+.files .kind { grid-column: 1; font-size: 12px; overflow-wrap: anywhere; }
+.files .count { grid-column: 2; font-size: 12px; white-space: nowrap; }
 .files code { font-size: 12px; color: var(--ink); overflow-wrap: anywhere; }
 button.more { min-height: 30px; padding: 4px 0; margin: 2px 0 8px 18px; border: 0; color: var(--good); }
 button.more:not(:disabled):hover { background: transparent; color: var(--signal); text-decoration: underline; text-underline-offset: 3px; }
@@ -134,6 +138,7 @@ button.more:not(:disabled):hover { background: transparent; color: var(--signal)
 #breakdown details[open] > summary::before { transform: rotate(90deg); }
 #breakdown details[open] > summary { color: var(--good); }
 #breakdown .sources { margin: 2px 0 10px 18px; }
+#breakdown .group-note { margin: 4px 0 6px 18px; }
 @media (prefers-reduced-motion: reduce) { #breakdown summary::before { transition: none; } }
 #threats-count[data-hit] { color: #ffce92; }
 #breakdown .n[data-unchecked] { color: var(--muted); font-weight: 400; }

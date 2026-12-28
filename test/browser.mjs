@@ -20,6 +20,7 @@ async function copyBuild(dir) {
   await cp(resolve("dist"), dir, { recursive: true });
   if (!realLists) return;
   const readJson = async (path) => JSON.parse(await readFile(join(dir, path), "utf8"));
+  const report = await readJson("report.json");
   const entities = await readJson("data/entities.json");
   const extra = compactTrackerDb(JSON.parse(await readFile(resolve("test/fixtures/trackerdb.json"), "utf8")));
   for (const key of Object.keys(extra)) entities[key] = { ...entities[key], ...extra[key] };
@@ -30,11 +31,15 @@ async function copyBuild(dir) {
     const conversion = convertFilters(text, rules.length + 1);
     rules.push(...packNetworkRules(safeNetworkRules(conversion)).map((rule, i) => ({ ...rule, id: rules.length + i + 1 })));
     await writeFile(join(dir, `rules/${id}.json`), JSON.stringify(rules));
+    const list = report.lists.find((list) => list.id === id);
+    list.networkBuilt = rules.length;
+    list.nonBlockIds = rules.filter((rule) => rule.action.type !== "block").map((rule) => rule.id);
     if (!conversion.cosmetic.length) continue;
     const index = await readJson(`rules/${id}-cosmetics.json`);
     for (const [key, list] of Object.entries(indexCosmetics(conversion.cosmetic))) index[key] = [...(index[key] ?? []), ...list];
     await writeFile(join(dir, `rules/${id}-cosmetics.json`), JSON.stringify(index));
   }
+  await writeFile(join(dir, "report.json"), JSON.stringify(report));
 }
 // The copyright line names the installed version and when this copy was built: the moment in report.json.
 async function assertRelease(page, scope) {
@@ -84,7 +89,7 @@ async function panelTools(profileDir, extId) {
     status: document.querySelector("#status").textContent,
     seeBlocked: !document.querySelector("#see-blocked-box").hidden, reload: Boolean(document.querySelector("#reload-box:not([hidden])")),
     breakdown: !document.querySelector("#breakdown").hidden,
-    detail: Boolean(document.querySelector("#blocked .server-detail:not([hidden])")) })`, false);
+    detail: Boolean(document.querySelector("#blocked .server-detail:not([hidden])")?.checkVisibility()) })`, false);
   const waitPanel = async (check, label) => {
     const deadline = Date.now() + 10000;
     let view;
@@ -142,6 +147,15 @@ const server = createServer((request, response) => {
   }
   if (request.url === "/beacon") {
     response.end(`<html><body><main>Leaving soon</main><script>addEventListener("pagehide", () => navigator.sendBeacon("http://beacon.test:${address?.port ?? 0}/bye", "x"));</script></body></html>`);
+    return;
+  }
+  if (request.url === "/trackers") {
+    const tracker = `http://tracker.test:${address?.port ?? 0}`;
+    response.end(`<html><body><main>Article with nine tracking requests</main>${
+      Array.from({ length: 6 }, (_, i) => `<img src="${tracker}/collect?visitor=secret&n=${i}">`).join("")
+    }<script src="${tracker}/insight.js?visitor=secret"></script><script>
+      for (let i = 0; i < 2; i++) fetch("${tracker}/events?visitor=secret&n=" + i).catch(() => {});
+    </script></body></html>`);
     return;
   }
   if (request.url === "/cards") {
@@ -358,7 +372,9 @@ try {
       assert.equal((await hit).failure().errorText, "net::ERR_BLOCKED_BY_CLIENT");
     };
     const logTotal = () => worker.evaluate(async (id) => (await chrome.storage.session.get(`blocks:${id}`))[`blocks:${id}`]?.total ?? 0, tabId);
+    // Three explicit matches avoid depending on the parser-time image's navigation attribution.
     await addImage(`http://ads.test:${address.port}/count.png?n=1`);
+    await addImage(`http://ads.test:${address.port}/count.png?n=2`);
     await addImage(`http://news.test:${address.port}/promo.png?n=1`);
     const deadline = Date.now() + 5000;
     while (await logTotal() < 1 && Date.now() < deadline) await delay(100);
@@ -499,6 +515,14 @@ try {
     const setup = live.pages().find((p) => p.url().endsWith("/options.html")) ?? await live.newPage();
     if (!setup.url().endsWith("/options.html")) await setup.goto(`chrome-extension://${extId}/options.html`);
     await assertRelease(setup, "footer .made");
+    await mkdir(resolve("test-results"), { recursive: true });
+    const manager = await live.newPage();
+    await manager.goto(`chrome://extensions/?id=${extId}`);
+    const description = manager.locator("extensions-detail-view").getByText(releaseManifest.description, { exact: true });
+    await description.waitFor();
+    assert.match(await description.textContent(), /© 2026 Stan Vasilyev/, "Chrome's Extensions page displays the copyright");
+    await manager.screenshot({ path: resolve("test-results/extension-copyright.png"), fullPage: true });
+    await manager.close();
     await setup.evaluate(async () => {
       // Install-time setup may save concurrently; retry on a revision conflict.
       for (let attempt = 0; ; attempt++) {
@@ -531,6 +555,7 @@ try {
     assert.match(await waitForTitle(worker, siteTab, "1 request blocked on this page"), /Most from ads\.test \(1\)/);
     // Each blocked server says who runs it and what was blocked; details open in place.
     assert.deepEqual(view.names, [["Example Ad Server", "Ad image · ads.test"]]);
+    await panelEval(`document.querySelector('#blocked li[data-host="ads.test"]').closest("details").open = true`);
     await panelEval(`document.querySelector('#blocked li[data-host="ads.test"] .server').click()`);
     const detail = await waitPanel((v) => v.detail, "server details").then(() => panelEval(`(() => {
       const li = document.querySelector('#blocked li[data-host="ads.test"]');
@@ -539,12 +564,83 @@ try {
         focus: document.activeElement === li.querySelector(".server") };
     })()`));
     assert.equal(detail.expanded, "true");
-    assert.match(detail.text, /^Run by Example Ads Ltd \(Estonia\)\.Category: Advertising\. Shows ads/);
-    assert.match(detail.text, /Blocked files\/pixel\.png/);
+    assert.match(detail.text, /^1 request blocked from ads\.test\.Run by Example Ads Ltd \(Estonia\)\.Category: Advertising\. Shows ads/);
+    assert.match(detail.text, /Blocked requests \(paths without query strings\)\/pixel\.pngAd image1 request/);
     assert.match(detail.text, /Allow lets ads\.test load on news\.test only\./);
     assert.equal(detail.link, "https://ads.test/privacy");
     assert.equal(detail.linkText, "Example Ads Ltd privacy policy (opens in a new tab)");
     await panelEval(`document.querySelector('#blocked li[data-host="ads.test"] .server').click()`);
+
+    await site.goto(`${origin}/trackers`);
+    await waitPanel((v) => v.total === "9 requests blocked on this page", "nine tracking requests");
+    await browserSession.send("Extensions.triggerAction", { id: extId, targetId: (await tabTarget()).targetId });
+    view = await waitPanel((v) => v.total === "9 requests blocked on this page" && v.grouped === "trackers", "nine requests grouped as trackers");
+    assert.deepEqual(view.hosts, ["tracker.test"], "nine requests can come from one tracker server");
+    assert.match(view.note, /not unique trackers or companies; repeated requests count separately/);
+    await panelEval(`document.querySelector('#breakdown summary[data-group="trackers"]').closest("details").open = true`);
+    await panelEval(`document.querySelector('#blocked li[data-host="tracker.test"] .server').click()`);
+    await waitPanel((v) => v.detail, "tracker endpoint details");
+    const tracking = await panelEval(`(() => {
+      const li = document.querySelector('#blocked li[data-host="tracker.test"]');
+      return { text: li.querySelector(".server-detail").textContent,
+        note: li.closest("details").querySelector(".group-note").textContent,
+        requests: [...li.querySelectorAll(".files li")].map((file) => ({
+          path: file.querySelector("code").textContent, kind: file.querySelector(".kind").textContent,
+          count: Number(file.querySelector(".count").textContent.split(" ")[0]),
+        })) };
+    })()`);
+    assert.equal(tracking.note, "9 requests blocked across 1 server.");
+    assert.match(tracking.text, /^9 requests blocked from tracker\.test\./);
+    assert.deepEqual(tracking.requests, [
+      { path: "/collect", kind: "Tracking pixel", count: 6 },
+      { path: "/events", kind: "Data sent about your visit", count: 2 },
+      { path: "/insight.js", kind: "Tracking script", count: 1 },
+    ]);
+    assert.equal(tracking.requests.reduce((sum, request) => sum + request.count, 0), 9);
+    assert.doesNotMatch(tracking.text, /visitor=|secret/);
+    const detailsPage = await live.newPage();
+    await detailsPage.goto(`chrome-extension://${extId}/panel.html?tabId=${siteTab}`);
+    await detailsPage.waitForFunction(() => document.querySelector("#trackers-count")?.textContent === "9");
+    await detailsPage.locator('#breakdown summary[data-group="trackers"]').click();
+    await detailsPage.locator('#blocked li[data-host="tracker.test"] .server').click();
+    await detailsPage.locator(".server-detail:not([hidden]) .files").waitFor();
+    for (const { width, zoom, name } of [
+      { width: 360, zoom: 1, name: "360" }, { width: 300, zoom: 1, name: "300" }, { width: 720, zoom: 2, name: "zoom" },
+    ]) {
+      await detailsPage.setViewportSize({ width, height: 1400 });
+      await detailsPage.evaluate((zoom) => { document.body.style.zoom = String(zoom); }, zoom);
+      assert.ok(await detailsPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `tracker details fit at ${name}`);
+      await detailsPage.screenshot({ path: resolve(`test-results/tracker-details-${name}.png`), fullPage: true });
+    }
+    await detailsPage.close();
+    await site.bringToFront();
+    await waitPanel((v) => v.site === "news.test" && v.total === "9 requests blocked on this page", "return from detail captures");
+    await panelEval(`document.querySelector('#breakdown summary[data-group="trackers"]').focus()`);
+    await site.evaluate((port) => Promise.all(Array.from({ length: 7 }, (_, i) => new Promise((done) => {
+      const image = new Image();
+      image.onload = image.onerror = () => done();
+      image.src = `http://tracker.test:${port}/extra/${i}.png?visitor=secret`;
+      document.body.append(image);
+    }))), address.port);
+    await waitPanel((v) => v.total === "16 requests blocked on this page", "more than five tracker paths");
+    await browserSession.send("Extensions.triggerAction", { id: extId, targetId: (await tabTarget()).targetId });
+    await waitPanel((v) => v.grouped === "trackers", "all tracker paths sorted");
+    assert.equal(await panelEval(`document.activeElement?.dataset.focusKey`), "group:trackers",
+      "category header retains keyboard focus when its live count changes");
+    await panelEval(`document.querySelector('#breakdown summary[data-group="trackers"]').closest("details").open = true`);
+    await panelEval(`(() => {
+      const button = document.querySelector('#blocked li[data-host="tracker.test"] .server');
+      if (button.getAttribute("aria-expanded") !== "true") button.click();
+    })()`);
+    await waitPanel((v) => v.detail, "all tracker paths visible");
+    const expanded = await panelEval(`(() => {
+      const files = [...document.querySelectorAll('#blocked li[data-host="tracker.test"] .files li')];
+      return { paths: files.map((file) => file.querySelector("code").textContent),
+        count: files.reduce((sum, file) => sum + Number(file.querySelector(".count").textContent.split(" ")[0]), 0) };
+    })()`);
+    assert.equal(expanded.paths.length, 10, "all recorded paths are shown, not only the first five");
+    assert.equal(expanded.count, 16, "all endpoint counts add up after more requests arrive");
+    console.log("PASS request details: nine blocks from one tracker, endpoint/type counts add up, more than five paths shown, query strings omitted, narrow/zoomed layouts fit; Chrome Extensions copyright");
 
     // The reported bug: after a cross-site navigation the panel showed "Counts unavailable".
     // The previous page sends a blocked beacon while unloading; it must not count against the next page.

@@ -558,9 +558,9 @@ async function resetTitle(tabId: number, url?: string) {
       // Only read storage on the first navigation after a worker restart.
       titleSettings ??= await getSettings();
       const log = await blockLog(tabId);
-      const live = await isLive(log) ? blockSummary(log) : undefined;
+      const live = await isLive(log);
       title = toolbarTitle(new URL(url), titleSettings,
-        live && { total: live.total, top: live.hosts.map(({ host, count }) => ({ host, count })) });
+        live ? { total: log.total, top: blockedHosts(log, false).map(({ host, count }) => ({ host, count })) } : undefined);
     }
     await chrome.action.setTitle({ tabId, title });
   } catch (error) {
