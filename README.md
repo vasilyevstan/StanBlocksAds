@@ -119,9 +119,10 @@ that copy was built (local time), so you can tell which copy is running.
   `@@||server^$top=site` to My rules, reloads, Undo available). Open a row for
   who runs the server and where the company is based, what kind of service it
   is, and each recorded request path with its resource type and blocked count,
-  plus a link to the company's privacy page. Up to 50 paths per server and
-  1,000 per page are retained, without query strings, fragments or
-  semicolon-delimited path parameters; any
+  plus a link to the company's privacy page. Up to 50 path entries per server
+  and 1,000 per page are retained; the same path in another frame or request
+  type counts again toward these limits. Query strings, fragments and
+  semicolon-delimited path parameters are omitted; any
   requests without recorded path details are explicitly counted. Counts are
   requests, not distinct trackers or companies: nine requests to one LinkedIn
   server appear as one server with nine blocks, with endpoint counts underneath.

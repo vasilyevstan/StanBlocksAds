@@ -256,7 +256,7 @@ function serverDetail(entry: BlockedHost, info: HostInfo | undefined, group: Gro
     parts.push(paragraph(bold("Previously recorded paths"), " (counts unavailable)"), files);
   }
   const missing = entry.count - requests.reduce((sum, request) => sum + request.count, 0);
-  if (missing > 0) parts.push(paragraph(`${plural(missing, "request has", "requests have")} no recorded path details. Reload the page to start a fresh log; up to 50 paths are kept per server and 1,000 per page.`));
+  if (missing > 0) parts.push(paragraph(`${plural(missing, "request has", "requests have")} no recorded path details. Reload the page to start a fresh log; up to 50 path entries are kept per server and 1,000 per page. The same path in another frame or request type counts again toward these limits.`));
   if (info?.link) {
     const link = document.createElement("a");
     link.href = info.link;
