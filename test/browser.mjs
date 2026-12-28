@@ -372,7 +372,9 @@ try {
       assert.equal((await hit).failure().errorText, "net::ERR_BLOCKED_BY_CLIENT");
     };
     const logTotal = () => worker.evaluate(async (id) => (await chrome.storage.session.get(`blocks:${id}`))[`blocks:${id}`]?.total ?? 0, tabId);
+    // Three explicit matches avoid depending on the parser-time image's navigation attribution.
     await addImage(`http://ads.test:${address.port}/count.png?n=1`);
+    await addImage(`http://ads.test:${address.port}/count.png?n=2`);
     await addImage(`http://news.test:${address.port}/promo.png?n=1`);
     const deadline = Date.now() + 5000;
     while (await logTotal() < 1 && Date.now() < deadline) await delay(100);
