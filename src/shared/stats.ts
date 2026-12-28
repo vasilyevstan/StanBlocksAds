@@ -38,23 +38,28 @@ export function countBlocks(matches: chrome.declarativeNetRequest.MatchedRuleInf
 }
 
 // `times` holds when each request was blocked, so it can be paired with the rule that blocked it.
-// `paths` keeps a few blocked file paths (never query strings) so the panel can show what was blocked.
-export type BlockedSource = { host: string; type: string; frameId: number; count: number; times?: number[]; paths?: string[]; morePaths?: boolean };
+// Path counts and timed path indexes keep request details in the category that blocked them.
+export type BlockedSource = { host: string; type: string; frameId: number; count: number; times?: number[]; paths?: string[];
+  pathCounts?: number[]; timePaths?: number[]; morePaths?: boolean };
 // `timed` counts the times kept across all sources; `pathCount` the paths kept per server; `since` is when this page's log began.
-export type BlockLog = { total: number; sources: Record<string, BlockedSource>; timed?: number; pathCount?: Record<string, number>; since?: number };
+export type BlockLog = { total: number; sources: Record<string, BlockedSource>; timed?: number; pathCount?: Record<string, number>;
+  keptPaths?: number; since?: number };
 // Chrome reports blocks only from sites StanBlocksAds can access. A page's log is complete, so it can be shown
 // as the live count, only when it began after StanBlocksAds last gained access to all sites.
 export function completeLog(allSites: boolean, log: BlockLog, accessChangedAt: number): boolean {
   return allSites && log.since !== undefined && log.since > accessChangedAt;
 }
 // `morePaths` is set when other files were blocked than the paths kept.
-export type BlockedHost = { host: string; count: number; types: string[]; frameIds: number[]; paths: string[]; morePaths?: boolean };
+export type BlockedRequest = { path: string; type: string; count: number };
+export type BlockedHost = { host: string; count: number; types: string[]; frameIds: number[]; paths: string[];
+  requests: BlockedRequest[]; morePaths?: boolean };
 
 // Keep only what the panel shows: host, resource type, frame and up to `pathCap` file paths per
-// server across its sources, never query strings or fragments. The log lives in memory and session
+// server across its sources and 1,000 per page, never query strings, fragments or semicolon parameters.
+// The log lives in memory and session
 // storage for the current page only. Keeps the first `timeCap` block times of a page. A kept time is never dropped,
 // so a sorted block stays sorted; later blocks are listed under "Not sorted yet".
-export function recordBlock(log: BlockLog, url: string, type: string, frameId: number, at?: number, cap = 300, timeCap = 3000, pathCap = 5): void {
+export function recordBlock(log: BlockLog, url: string, type: string, frameId: number, at?: number, cap = 300, timeCap = 3000, pathCap = 50): void {
   let host: string;
   let path: string;
   try { ({ hostname: host, pathname: path } = new URL(url)); } catch { return; }
@@ -65,38 +70,60 @@ export function recordBlock(log: BlockLog, url: string, type: string, frameId: n
   if (source) source.count++;
   else if (Object.keys(log.sources).length < cap) source = log.sources[key] = { host, type, frameId, count: 1 };
   if (!source) return;
+  path = path.split(";", 1)[0];
   path = path.length > 120 ? `${path.slice(0, 119)}…` : path;
-  if (path !== "/" && !source.paths?.includes(path)) {
+  let pathIndex = source.paths?.indexOf(path) ?? -1;
+  if (pathIndex < 0) {
     const kept = log.pathCount?.[host] ?? 0;
-    if (kept < pathCap) {
+    log.keptPaths ??= Object.values(log.sources).reduce((sum, source) => sum + (source.paths?.length ?? 0), 0);
+    if (kept < pathCap && log.keptPaths < 1000) {
       (source.paths ??= []).push(path);
+      pathIndex = source.paths.length - 1;
       (log.pathCount ??= {})[host] = kept + 1;
+      log.keptPaths++;
     } else source.morePaths = true;
   }
+  if (pathIndex >= 0) {
+    const counts = source.pathCounts ??= [];
+    counts[pathIndex] = (counts[pathIndex] ?? 0) + 1;
+  }
   if (at === undefined || (log.timed ?? 0) >= timeCap) return;
+  (source.timePaths ??= Array<number>(source.times?.length ?? 0).fill(-1)).push(pathIndex);
   (source.times ??= []).push(at);
   log.timed = (log.timed ?? 0) + 1;
 }
 
-function addHost(hosts: Map<string, BlockedHost>, { host, type, frameId, paths, morePaths }: BlockedSource, count: number): void {
-  const entry = hosts.get(host) ?? { host, count: 0, types: [], frameIds: [], paths: [] };
+function addHost(hosts: Map<string, BlockedHost>, source: BlockedSource, count: number, requests?: BlockedRequest[]): void {
+  const { host, type, frameId } = source;
+  const entry = hosts.get(host) ?? { host, count: 0, types: [], frameIds: [], paths: [], requests: [] };
   entry.count += count;
   if (!entry.types.includes(type)) entry.types.push(type);
   if (!entry.frameIds.includes(frameId)) entry.frameIds.push(frameId);
-  for (const path of paths ?? []) {
+  for (const path of requests?.map((request) => request.path) ?? source.paths ?? []) {
     if (entry.paths.includes(path)) continue;
-    if (entry.paths.length < 10) entry.paths.push(path);
+    if (entry.paths.length < 50) entry.paths.push(path);
     else entry.morePaths = true;
   }
-  if (morePaths) entry.morePaths = true;
+  if (requests === undefined) {
+    requests = (source.paths ?? []).flatMap((path, i) => {
+      const count = source.pathCounts?.[i] ?? 0;
+      return count ? [{ path, type, count }] : [];
+    });
+    if (source.morePaths) entry.morePaths = true;
+  }
+  for (const request of requests) {
+    const kept = entry.requests.find((r) => r.path === request.path && r.type === request.type);
+    if (kept) kept.count += request.count;
+    else entry.requests.push({ ...request });
+  }
   hosts.set(host, entry);
 }
 const byCount = (hosts: Map<string, BlockedHost>) =>
   [...hosts.values()].sort((a, b) => b.count - a.count || a.host.localeCompare(b.host));
 
-export function blockedHosts(log: BlockLog): BlockedHost[] {
+export function blockedHosts(log: BlockLog, withDetails = true): BlockedHost[] {
   const hosts = new Map<string, BlockedHost>();
-  for (const source of Object.values(log.sources)) addHost(hosts, source, source.count);
+  for (const source of Object.values(log.sources)) addHost(hosts, source, source.count, withDetails ? undefined : []);
   return byCount(hosts);
 }
 
@@ -112,7 +139,9 @@ export type SortedBlocks = { counts: Record<Group, number>; groups: Record<Group
 // previous page's unload beacons) are left out; requests without a match yet stay "unsorted".
 export function sortBlocks(log: { total: number; sources: BlockedSource[] }, matches: chrome.declarativeNetRequest.MatchedRuleInfo[],
   lists: ListInfo[], tolerance = 25): SortedBlocks {
-  const requests = log.sources.flatMap((source) => (source.times ?? []).map((at) => ({ source, at })))
+  const requests = log.sources.flatMap((source) => (source.times ?? []).map((at, i) => ({
+    source, at, path: source.paths?.[source.timePaths?.[i] ?? -1],
+  })))
     .sort((a, b) => a.at - b.at);
   const rules = matches.flatMap((match) => {
     const kind = category(match.rule, lists);
@@ -137,15 +166,24 @@ export function sortBlocks(log: { total: number; sources: BlockedSource[] }, mat
   const names: Group[] = ["ads", "trackers", "threats", "other", "unsorted"];
   const hosts = Object.fromEntries(names.map((name) => [name, new Map<string, BlockedHost>()])) as Record<Group, Map<string, BlockedHost>>;
   const counts = Object.fromEntries(names.map((name) => [name, 0])) as Record<Group, number>;
-  requests.forEach(({ source }, i) => {
+  requests.forEach(({ source, path }, i) => {
     const group = kinds[i] ?? "unsorted";
-    addHost(hosts[group], source, 1);
+    addHost(hosts[group], source, 1, path === undefined ? [] : [{ path, type: source.type, count: 1 }]);
     counts[group]++;
   });
-  // Requests whose times were not kept are known only by server.
+  // Requests without a kept time retain path counts, but cannot be sorted by list.
   for (const source of log.sources) {
     const untimed = source.count - (source.times?.length ?? 0);
-    if (untimed > 0) addHost(hosts.unsorted, source, untimed);
+    if (untimed <= 0) continue;
+    const timedCounts = new Map<number, number>();
+    for (const i of source.timePaths ?? []) {
+      if (i >= 0) timedCounts.set(i, (timedCounts.get(i) ?? 0) + 1);
+    }
+    const details = (source.paths ?? []).flatMap((path, i) => {
+      const count = (source.pathCounts?.[i] ?? 0) - (timedCounts.get(i) ?? 0);
+      return count > 0 ? [{ path, type: source.type, count }] : [];
+    });
+    addHost(hosts.unsorted, source, untimed, details);
   }
   counts.unsorted = Math.max(0, log.total - counts.ads - counts.trackers - counts.threats - counts.other);
   const groups = Object.fromEntries(names.map((name) => [name, byCount(hosts[name])])) as Record<Group, BlockedHost[]>;

@@ -29,7 +29,8 @@ describe("filter conversion", () => {
     const matches = [at("trackers", 900), at("trackers", 1000.6), at("ads", 1000.3), at("ads", 1500.1), at("missing", 1700)];
     const sorted = sortBlocks({ total: log.total, sources: Object.values(log.sources) }, matches, lists);
     expect(sorted.counts).toEqual({ ads: 2, trackers: 1, threats: 0, other: 0, unsorted: 1 });
-    expect(sorted.groups.ads).toEqual([{ host: "ads.test", count: 2, types: ["image", "sub_frame"], frameIds: [0, 4], paths: ["/banner.png", "/frame.html"] }]);
+    expect(sorted.groups.ads).toEqual([{ host: "ads.test", count: 2, types: ["image", "sub_frame"], frameIds: [0, 4], paths: ["/banner.png", "/frame.html"],
+      requests: [{ path: "/banner.png", type: "image", count: 1 }, { path: "/frame.html", type: "sub_frame", count: 1 }] }]);
     expect(sorted.groups.trackers.map((h) => h.host)).toEqual(["pixel.test"]);
     // Blocked after Chrome's last report: known by server, not yet by list.
     expect(sorted.groups.unsorted.map((h) => h.host)).toEqual(["late.test"]);
@@ -52,6 +53,24 @@ describe("filter conversion", () => {
     expect(sorted.groups.unsorted.map((h) => [h.host, h.count])).toEqual([["pixel.test", 2], ["old.test", 1]]);
     // A kept block without Chrome's match yet is waiting: a later read can sort it.
     expect(sortBlocks({ total: log.total, sources: Object.values(log.sources) }, matches.slice(0, 2), lists).waiting).toBe(1);
+  });
+  it("keeps endpoint counts in their matched category, without borrowing paths or double-counting untimed requests", () => {
+    const at = (rulesetId: string, timeStamp: number) => ({ rule: { ruleId: 1, rulesetId }, tabId: 9, timeStamp });
+    const lists = [{ id: "ads", networkBuilt: 5, nonBlockIds: [] }, { id: "trackers", networkBuilt: 5, nonBlockIds: [] }];
+    const log: BlockLog = { total: 0, sources: {} };
+    for (const [path, time] of [["/ad.png", 1000], ["/collect", 1100], ["/collect", 1200], ["/ad.png", 1300]] as const) {
+      recordBlock(log, `https://shared.test${path}?visitor=secret`, "image", 0, time, 300, 2);
+    }
+    const sorted = sortBlocks({ total: log.total, sources: Object.values(log.sources) },
+      [at("ads", 1000.1), at("trackers", 1100.1), at("trackers", 1200.1), at("ads", 1300.1)], lists);
+    expect(sorted.counts).toEqual({ ads: 1, trackers: 1, threats: 0, other: 0, unsorted: 2 });
+    expect(sorted.groups.ads[0]).toMatchObject({ paths: ["/ad.png"], requests: [{ path: "/ad.png", type: "image", count: 1 }] });
+    expect(sorted.groups.trackers[0]).toMatchObject({ paths: ["/collect"], requests: [{ path: "/collect", type: "image", count: 1 }] });
+    expect(sorted.groups.unsorted[0].requests).toEqual([
+      { path: "/ad.png", type: "image", count: 1 }, { path: "/collect", type: "image", count: 1 },
+    ]);
+    expect(Object.values(sorted.groups).flatMap((hosts) => hosts.flatMap((host) => host.requests))
+      .reduce((sum, request) => sum + request.count, 0)).toBe(log.total);
   });
   it("preserves URL protocols and compound attribute selectors and anchors document exceptions", () => {
     const rule = 'DIV[id="block1"][class="one two"]';

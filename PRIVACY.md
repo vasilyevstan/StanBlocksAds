@@ -1,6 +1,6 @@
 # StanBlocksAds privacy policy
 
-Effective December 22, 2026 · Version 1.5.3
+Effective December 28, 2026 · Version 1.5.4
 
 StanBlocksAds filters ads, trackers and other unwanted page elements. It
 does not require an account, run analytics, sell data, or send your browsing
@@ -18,8 +18,10 @@ history, page contents or personal filters to the developer.
   tab (Chrome's `webRequest` error events) to show live counts and the servers
   they came from. It keeps only the server name, resource type, frame number,
   a count, the times of the blocks (to sort them into ads, trackers and
-  other blocks) and the paths of up to five blocked files per server (such as
-  `/ads/banner.js`, never the query string), in memory and session storage.
+  other blocks), up to 50 blocked request paths per server and 1,000 per page
+  (such as `/ads/banner.js`), a count for each path and the path each retained
+  block time belongs to, in memory and session storage. Query strings,
+  fragments and semicolon-delimited path parameters are omitted.
   This is cleared when the tab navigates to a new page or closes, and when the
   browser session ends. It does not keep full addresses or query strings, or
   read request or page contents.

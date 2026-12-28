@@ -66,9 +66,76 @@ describe("live block log", () => {
     expect(log.total).toBe(4);
     expect(JSON.stringify(log)).not.toMatch(/secret|user=|frag/);
     expect(blockedHosts(log)).toEqual([
-      { host: "ads.example", count: 3, types: ["image", "sub_frame"], frameIds: [0, 7], paths: ["/banner.png", "/b.png", "/frame"] },
-      { host: "track.example", count: 1, types: ["ping"], frameIds: [0], paths: ["/p"] },
+      { host: "ads.example", count: 3, types: ["image", "sub_frame"], frameIds: [0, 7], paths: ["/banner.png", "/b.png", "/frame"],
+        requests: [{ path: "/banner.png", type: "image", count: 1 }, { path: "/b.png", type: "image", count: 1 },
+          { path: "/frame", type: "sub_frame", count: 1 }] },
+      { host: "track.example", count: 1, types: ["ping"], frameIds: [0], paths: ["/p"],
+        requests: [{ path: "/p", type: "ping", count: 1 }] },
     ]);
+  });
+
+  it("explains nine blocks from one tracker with endpoint and resource-type counts across frames", () => {
+    const log: BlockLog = { total: 0, sources: {} };
+    for (let i = 0; i < 6; i++) recordBlock(log, `https://tracker.example/collect?visitor=secret&n=${i}#private`, "image", i % 2);
+    for (let i = 0; i < 2; i++) recordBlock(log, `https://tracker.example/collect?visitor=secret&n=${i}`, "xmlhttprequest", 0);
+    recordBlock(log, "https://tracker.example/insight.js?visitor=secret", "script", 0);
+    const hosts = blockedHosts(JSON.parse(JSON.stringify(log)));
+    expect(hosts).toHaveLength(1);
+    expect(hosts[0]).toMatchObject({
+      count: 9, paths: ["/collect", "/insight.js"],
+      requests: [{ path: "/collect", type: "image", count: 6 }, { path: "/collect", type: "xmlhttprequest", count: 2 },
+        { path: "/insight.js", type: "script", count: 1 }],
+    });
+    expect(JSON.stringify(log)).not.toMatch(/visitor|secret|private/);
+  });
+
+  it("counts root requests and repeats of a kept path even after the detail limit is reached", () => {
+    const log: BlockLog = { total: 0, sources: {} };
+    for (const path of ["/?private=1", "/a", "/b", "/c", "/a?private=2", "/?private=3"]) {
+      recordBlock(log, `https://tracker.example${path}`, "ping", 0, undefined, 300, 3000, 2);
+    }
+    expect(blockedHosts(log)[0]).toMatchObject({
+      count: 6, morePaths: true,
+      requests: [{ path: "/", type: "ping", count: 2 }, { path: "/a", type: "ping", count: 2 }],
+    });
+    expect(JSON.stringify(log)).not.toContain("private");
+  });
+
+  it("omits semicolon-delimited tracking values and combines their endpoint counts", () => {
+    const log: BlockLog = { total: 0, sources: {} };
+    for (let i = 0; i < 60; i++) {
+      recordBlock(log, `https://ad.doubleclick.net/ddm/activity/src=123;type=sale;u1=secret;ord=ORDER-${i}?visitor=private#hidden`, "image", 0);
+    }
+    expect(blockedHosts(log)[0]).toMatchObject({
+      count: 60, paths: ["/ddm/activity/src=123"],
+      requests: [{ path: "/ddm/activity/src=123", type: "image", count: 60 }],
+    });
+    expect(JSON.stringify(log)).not.toMatch(/secret|ORDER|visitor|private|hidden|type=sale/);
+  });
+
+  it("bounds paths across the whole page while counting omitted and repeated requests after a restart", () => {
+    const log: BlockLog = { total: 0, sources: {} };
+    for (let host = 0; host < 30; host++) {
+      for (let path = 0; path < 50; path++) recordBlock(log, `https://h${host}.example/${path}`, "image", 0);
+    }
+    const restored: BlockLog = JSON.parse(JSON.stringify(log));
+    recordBlock(restored, "https://h0.example/0?again", "image", 0);
+    recordBlock(restored, "https://new.example/omitted", "image", 0);
+    expect(restored.total).toBe(1502);
+    expect(Object.values(restored.sources).flatMap((source) => source.paths ?? [])).toHaveLength(1000);
+    expect(blockedHosts(restored).flatMap((host) => host.requests).reduce((sum, request) => sum + request.count, 0)).toBe(1001);
+    expect(blockedHosts(restored).find((host) => host.host === "h0.example")?.requests[0]).toMatchObject({ path: "/0", count: 2 });
+  });
+
+  it("preserves older logs without inventing endpoint counts or associating old times with new paths", () => {
+    const log: BlockLog = { total: 2, sources: {
+      "tracker.example image 0": { host: "tracker.example", type: "image", frameId: 0, count: 2,
+        times: [100, 200], paths: ["/collect"] },
+    }, timed: 2, pathCount: { "tracker.example": 1 } };
+    expect(blockedHosts(log)[0]).toMatchObject({ count: 2, paths: ["/collect"], requests: [] });
+    recordBlock(log, "https://tracker.example/new", "image", 0, 300);
+    expect(log.sources["tracker.example image 0"].timePaths).toEqual([-1, -1, 1]);
+    expect(blockedHosts(log)[0]).toMatchObject({ count: 3, requests: [{ path: "/new", type: "image", count: 1 }] });
   });
 
   it("keeps a few distinct, shortened paths per server across its sources, even after block times stop", () => {
@@ -77,7 +144,7 @@ describe("live block log", () => {
     for (const path of ["/", "/a.js", "/a.js", long, "/c.js", "/d.js"]) recordBlock(log, `https://cdn.example${path}`, "script", 0, 1, 300, 0, 3);
     const source = log.sources["cdn.example script 0"];
     expect(source.times).toBeUndefined();
-    expect(source.paths).toEqual(["/a.js", `${long.slice(0, 119)}…`, "/c.js"]);
+    expect(source.paths).toEqual(["/", "/a.js", `${long.slice(0, 119)}…`]);
     expect(source.morePaths).toBe(true);
     recordBlock(log, "https://cdn.example/e.gif", "image", 7, undefined, 300, 3000, 3);
     expect(log.sources["cdn.example image 7"].paths).toBeUndefined();
@@ -85,7 +152,7 @@ describe("live block log", () => {
     for (let i = 0; i < 9; i++) recordBlock(log, `https://cdn.example/${i}.gif`, "image", 0, undefined, 300, 3000, 9);
     expect(Object.values(log.sources).flatMap((s) => s.paths ?? [])).toHaveLength(9);
     const [server] = blockedHosts(log);
-    expect(server.paths).toEqual(["/a.js", `${long.slice(0, 119)}…`, "/c.js", ...[0, 1, 2, 3, 4, 5].map((i) => `/${i}.gif`)]);
+    expect(server.paths).toEqual(["/", "/a.js", `${long.slice(0, 119)}…`, ...[0, 1, 2, 3, 4, 5].map((i) => `/${i}.gif`)]);
     expect(server.morePaths).toBe(true);
     const few: BlockLog = { total: 0, sources: {} };
     recordBlock(few, "https://cdn.example/a.js", "script", 0);
@@ -109,6 +176,18 @@ describe("live block log", () => {
     expect(title).toContain("3 requests blocked on this page\nMost from ads.example (2), t.example (1)");
     expect(toolbarTitle(page, DEFAULT_SETTINGS, { total: 0, top: [] })).toContain("Nothing blocked on this page yet.");
     expect(title).not.toMatch(/private|last check/);
+  });
+
+  it("omits endpoint aggregation for toolbar counts without changing server totals or ordering", () => {
+    const log: BlockLog = { total: 0, sources: {} };
+    recordBlock(log, "https://ads.example/banner", "image", 0);
+    recordBlock(log, "https://ads.example/script", "script", 1);
+    recordBlock(log, "https://tracker.example/collect", "ping", 0);
+    expect(blockedHosts(log, false)).toEqual([
+      { host: "ads.example", count: 2, types: ["image", "script"], frameIds: [0, 1], paths: [], requests: [] },
+      { host: "tracker.example", count: 1, types: ["ping"], frameIds: [0], paths: [], requests: [] },
+    ]);
+    expect(blockedHosts(log)[0].requests).toHaveLength(2);
   });
 });
 
