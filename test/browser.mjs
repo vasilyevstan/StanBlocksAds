@@ -150,12 +150,7 @@ const server = createServer((request, response) => {
     return;
   }
   if (request.url === "/trackers") {
-    const tracker = `http://tracker.test:${address?.port ?? 0}`;
-    response.end(`<html><body><main>Article with nine tracking requests</main>${
-      Array.from({ length: 6 }, (_, i) => `<img src="${tracker}/collect?visitor=secret&n=${i}">`).join("")
-    }<script src="${tracker}/insight.js?visitor=secret"></script><script>
-      for (let i = 0; i < 2; i++) fetch("${tracker}/events?visitor=secret&n=" + i).catch(() => {});
-    </script></body></html>`);
+    response.end("<html><body><main>Article with nine tracking requests</main></body></html>");
     return;
   }
   if (request.url === "/cards") {
@@ -572,6 +567,19 @@ try {
     await panelEval(`document.querySelector('#blocked li[data-host="ads.test"] .server').click()`);
 
     await site.goto(`${origin}/trackers`);
+    // Keep requests after navigation and paced, independent of parser attribution and burst timing.
+    await site.evaluate(async (port) => {
+      const tracker = `http://tracker.test:${port}`;
+      const load = (tag, path) => new Promise((done) => {
+        const element = document.createElement(tag);
+        element.onload = element.onerror = () => done();
+        element.src = `${tracker}${path}`;
+        document.body.append(element);
+      });
+      for (let i = 0; i < 6; i++) await load("img", `/collect?visitor=secret&n=${i}`);
+      await load("script", "/insight.js?visitor=secret");
+      for (let i = 0; i < 2; i++) await fetch(`${tracker}/events?visitor=secret&n=${i}`).catch(() => {});
+    }, address.port);
     await waitPanel((v) => v.total === "9 requests blocked on this page", "nine tracking requests");
     await browserSession.send("Extensions.triggerAction", { id: extId, targetId: (await tabTarget()).targetId });
     view = await waitPanel((v) => v.total === "9 requests blocked on this page" && v.grouped === "trackers", "nine requests grouped as trackers");
@@ -616,12 +624,14 @@ try {
     await site.bringToFront();
     await waitPanel((v) => v.site === "news.test" && v.total === "9 requests blocked on this page", "return from detail captures");
     await panelEval(`document.querySelector('#breakdown summary[data-group="trackers"]').focus()`);
-    await site.evaluate((port) => Promise.all(Array.from({ length: 7 }, (_, i) => new Promise((done) => {
-      const image = new Image();
-      image.onload = image.onerror = () => done();
-      image.src = `http://tracker.test:${port}/extra/${i}.png?visitor=secret`;
-      document.body.append(image);
-    }))), address.port);
+    await site.evaluate(async (port) => {
+      for (let i = 0; i < 7; i++) await new Promise((done) => {
+        const image = new Image();
+        image.onload = image.onerror = () => done();
+        image.src = `http://tracker.test:${port}/extra/${i}.png?visitor=secret`;
+        document.body.append(image);
+      });
+    }, address.port);
     await waitPanel((v) => v.total === "16 requests blocked on this page", "more than five tracker paths");
     await browserSession.send("Extensions.triggerAction", { id: extId, targetId: (await tabTarget()).targetId });
     await waitPanel((v) => v.grouped === "trackers", "all tracker paths sorted");
