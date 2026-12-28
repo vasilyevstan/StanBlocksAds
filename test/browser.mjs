@@ -710,7 +710,7 @@ try {
       await target.waitForFunction(() => document.querySelector("#pixel").complete);
     };
     await afterLoad(site, () => panelEval(`document.querySelector('#blocked button[aria-label="Allow ads.test on othernews.test"]').click(), true`));
-    assert.equal(await loaded(site), true, "the allowed source loads on this site");
+    assert.equal(await committedImageLoads(site), true, "the allowed source loads on this site");
     await afterLoad(other, () => other.reload());
     assert.equal(await loaded(other), false, "negative control: the allow does not leak to other sites");
     assert.match(await setup.evaluate(async () => (await chrome.storage.local.get("settings")).settings.customFilters),
@@ -738,7 +738,7 @@ try {
     await afterLoad(site, () => panelEval(`document.querySelector("#site-switch").click(), true`));
     view = await waitPanel((v) => v.checked === "false" && v.switchLabel === "Paused on this site", "switch off");
     assert.equal(view.hidden, true, "a paused site shows no block counts");
-    assert.equal(await loaded(site), true, "paused site loads its ads");
+    assert.equal(await committedImageLoads(site), true, "paused site loads its ads");
     assert.match(await waitForTitle(worker, siteTab, "Paused on this site"), /turn blocking back on/);
     await setup.waitForFunction(() => document.querySelector("#off-sites").textContent.startsWith("othernews.test · Turned off from the shield"));
     await afterLoad(other, () => other.reload());
