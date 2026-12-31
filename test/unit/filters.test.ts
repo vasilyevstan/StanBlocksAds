@@ -54,6 +54,67 @@ describe("filter conversion", () => {
     // A kept block without Chrome's match yet is waiting: a later read can sort it.
     expect(sortBlocks({ total: log.total, sources: Object.values(log.sources) }, matches.slice(0, 2), lists).waiting).toBe(1);
   });
+  it("preserves closest-first pairing and stable ties against the all-pairs reference", () => {
+    const lists = ["ads", "trackers"].map((id) => ({ id, networkBuilt: 1, nonBlockIds: [] }));
+    let seed = 17;
+    const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+    for (let sample = 0; sample < 300; sample++) {
+      const log: BlockLog = { total: 0, sources: {} };
+      for (let i = 0, n = 1 + Math.floor(random() * 55); i < n; i++) {
+        recordBlock(log, `https://h${i}.test/p`, "image", 0, Math.floor(random() * 30));
+      }
+      const matches = Array.from({ length: 1 + Math.floor(random() * 55) }, () => ({
+        rule: { ruleId: 1, rulesetId: random() < 0.5 ? "ads" : "trackers" }, tabId: 1, timeStamp: Math.floor(random() * 30),
+      })).sort((a, b) => a.timeStamp - b.timeStamp);
+      const requests = Object.values(log.sources).map((source) => ({ host: source.host, at: source.times![0] }))
+        .sort((a, b) => a.at - b.at);
+      const tolerance = [0, 1, 25][sample % 3];
+      const pairs: [number, number, number][] = [];
+      requests.forEach((request, i) => matches.forEach((match, j) => {
+        const distance = Math.abs(request.at - match.timeStamp);
+        if (match.timeStamp >= request.at - tolerance && match.timeStamp <= request.at + tolerance) pairs.push([distance, i, j]);
+      }));
+      pairs.sort((a, b) => a[0] - b[0]);
+      const expected = new Map(requests.map(({ host }) => [host, "unsorted"]));
+      const used = new Set<number>();
+      for (const [, i, j] of pairs) {
+        if (expected.get(requests[i].host) !== "unsorted" || used.has(j)) continue;
+        expected.set(requests[i].host, matches[j].rule.rulesetId);
+        used.add(j);
+      }
+      const sorted = sortBlocks({ total: log.total, sources: Object.values(log.sources) }, matches, lists, tolerance);
+      const actual = new Map(Object.entries(sorted.groups).flatMap(([group, hosts]) => hosts.map(({ host }) => [host, group])));
+      expect(actual, `sample ${sample}`).toEqual(expected);
+      expect(sorted.waiting).toBe(requests.length - used.size);
+    }
+  });
+  it("keeps the original inclusive decimal-time window for both sparse and dense matching", () => {
+    for (const count of [1, 40]) {
+      const log = { total: count, sources: [{ host: "boundary.test", type: "image", frameId: 0, count,
+        times: Array.from({ length: count }, () => 7.2) }] };
+      const matches = Array.from({ length: count }, () => ({
+        rule: { ruleId: 1, rulesetId: "ads" }, tabId: 1, timeStamp: 32.2,
+      }));
+      const lists = [{ id: "ads", networkBuilt: 1, nonBlockIds: [] }];
+      const sorted = sortBlocks(log, matches, lists);
+      expect([sorted.counts.ads, sorted.waiting]).toEqual([count, 0]);
+      const outside = sortBlocks(log, matches.map((match) => ({ ...match, timeStamp: 32.20000000000001 })), lists);
+      expect([outside.counts.ads, outside.waiting]).toEqual([0, count]);
+    }
+  });
+  it("sorts a full retained burst without building its nine million possible pairs", () => {
+    const log: BlockLog = { total: 0, sources: {} };
+    const matches = Array.from({ length: 3000 }, (_, i) => {
+      recordBlock(log, "https://shared.test/p", "image", 0, 1000);
+      return { rule: { ruleId: 1, rulesetId: i % 2 ? "ads" : "trackers" }, tabId: 1, timeStamp: 1001 };
+    });
+    const sorted = sortBlocks({ total: log.total, sources: Object.values(log.sources) }, matches,
+      ["ads", "trackers"].map((id) => ({ id, networkBuilt: 1, nonBlockIds: [] })));
+    expect(sorted.counts).toEqual({ ads: 1500, trackers: 1500, threats: 0, other: 0, unsorted: 0 });
+    expect(sorted.waiting).toBe(0);
+    expect(sorted.groups.ads[0].requests).toEqual([{ path: "/p", type: "image", count: 1500 }]);
+    expect(sorted.groups.trackers[0].requests).toEqual([{ path: "/p", type: "image", count: 1500 }]);
+  });
   it("keeps endpoint counts in their matched category, without borrowing paths or double-counting untimed requests", () => {
     const at = (rulesetId: string, timeStamp: number) => ({ rule: { ruleId: 1, rulesetId }, tabId: 9, timeStamp });
     const lists = [{ id: "ads", networkBuilt: 5, nonBlockIds: [] }, { id: "trackers", networkBuilt: 5, nonBlockIds: [] }];

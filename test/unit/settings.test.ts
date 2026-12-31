@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS, getSettings, pausedEntry, protection, siteExcluded } from "../../src/shared/settings.js";
 import { blockedHosts, completeLog, recordBlock, type BlockLog } from "../../src/shared/stats.js";
-import { blockedWhat, compactTrackerDb, describeHost } from "../../src/shared/entities.js";
+import { blockedWhat, compactTrackerDb, describeHost, groupByService } from "../../src/shared/entities.js";
 import { addLine, blockingRule, hideSources, hostFromInput, insertLine, readRules, removeLine } from "../../src/shared/my-rules.js";
 import { convertFilters } from "../../src/shared/filters.js";
 import { toolbarTitle } from "../../src/shared/toolbar.js";
@@ -227,6 +227,21 @@ describe("blocked server descriptions", () => {
     expect(blockedWhat("trackers", ["image", "xmlhttprequest", "image"])).toBe("Tracking pixel and data sent about your visit");
     expect(blockedWhat("ads", ["script", "image", "sub_frame"])).toBe("Ad script, ad image and ad frame");
     expect(blockedWhat("unsorted", ["csp_report"])).toBe("Other file");
+  });
+  it("keeps a service-based overview without inventing categories for unknown or omitted requests", () => {
+    const log: BlockLog = { total: 0, sources: {} };
+    for (const host of ["big.example", "big.example", "big.example", "stats.big.example", "stats.big.example", "notbig.example"]) {
+      recordBlock(log, `https://${host}/p`, "image", 0);
+    }
+    const hosts = blockedHosts(log);
+    const sorted = groupByService(9, hosts, db);
+    expect(sorted.counts).toEqual({ ads: 3, trackers: 2, threats: 0, other: 0, unsorted: 4 });
+    expect(sorted.groups.ads[0].host).toBe("big.example");
+    expect(sorted.groups.trackers[0].requests).toEqual([{ path: "/p", type: "image", count: 2 }]);
+    expect(sorted.groups.unsorted.map((host) => host.host)).toEqual(["notbig.example"]);
+    expect(Object.values(sorted.counts).reduce((sum, count) => sum + count, 0)).toBe(9);
+    expect(groupByService(9, hosts).counts).toEqual({ ads: 0, trackers: 0, threats: 0, other: 0, unsorted: 9 });
+    expect(sorted.waiting).toBe(0);
   });
 });
 

@@ -88,6 +88,12 @@ async function panelTools(profileDir, extId) {
     refresh: Boolean(document.querySelector("#refresh-count")), keep: globalThis.__keep ?? null,
     status: document.querySelector("#status").textContent,
     seeBlocked: !document.querySelector("#see-blocked-box").hidden, reload: Boolean(document.querySelector("#reload-box:not([hidden])")),
+    serviceBased: document.querySelector("#classification-note").checkVisibility(),
+    overview: { ads: Number(document.querySelector("#ads-count")?.textContent ?? 0),
+      trackers: Number(document.querySelector("#trackers-count")?.textContent ?? 0),
+      other: Number(document.querySelector("#other-count")?.textContent ?? 0),
+      unclassified: Number(document.querySelector("#unsorted-count")?.textContent ?? 0) },
+    checkText: document.querySelector("#page-check-result").textContent,
     breakdown: !document.querySelector("#breakdown").hidden,
     detail: Boolean(document.querySelector("#blocked .server-detail:not([hidden])")?.checkVisibility()) })`, false);
   const waitPanel = async (check, label) => {
@@ -128,6 +134,27 @@ const server = createServer((request, response) => {
   if (request.url === "/notice.png") {
     response.writeHead(200, { "content-type": "image/gif", "cache-control": "no-store" });
     response.end(Buffer.from("R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=", "base64"));
+    return;
+  }
+  if (request.url === "/page-risks") {
+    response.writeHead(200, { "content-type": "text/html" });
+    response.end(`<!doctype html><title>Page check fixture</title>
+      <a href="https://malware.test/private-path?token=private-token">Example link</a>
+      <form method="get" action="http://unsafe-form.test/send?token=private-token">
+        <input type="password" name="password" value="private-password">
+      </form>
+      <form method="post" action="https://safe-form.test/send">
+        <input type="password" name="password" value="private-message">
+        <button disabled formaction="http://disabled-override.test/send">Disabled</button>
+        <button type="button" formaction="http://non-submit.test/send">Not a submit control</button>
+      </form>
+      <form method="post" action="http://clobbered-form.test/send">
+        <input type="password" name="password" value="private-password">
+        <input type="hidden" name="action"><input type="hidden" name="elements"><input type="hidden" name="querySelector">
+      </form>
+      <form method="get" action="https://safe-form.test/send">
+        <input type="password" name="password" value="private-password"><select name="method"></select>
+      </form>`);
     return;
   }
   if (request.url === "/pixel.png" || request.url === "/count.png" || request.url === "/banner.png") {
@@ -306,12 +333,29 @@ try {
     assert.ok(counted.breakdown && counted.seeBlocked);
     assert.doesNotMatch(counted.note, /paused|last check/);
     const panel = await restricted.newPage();
+    let companyLoads = 0;
+    panel.on("request", (request) => { if (request.url().endsWith("/data/entities.json")) companyLoads++; });
     await panel.goto(`chrome-extension://${new URL(worker.url()).host}/panel.html?tabId=${id}`);
     await panel.locator("#breakdown").waitFor();
     await assertRelease(panel, ".panel-footer");
     assert.ok(await panel.locator("#see-blocked").isVisible(), "without site access the panel offers to show what was blocked");
+    assert.equal(companyLoads, 0, "counts-only mode does not fetch or parse the company database");
+    assert.equal(await panel.locator("#count-note").isHidden(), true, "explanations are optional instead of a wall of text");
+    assert.equal(await panel.locator("#page-tools").evaluate((element) => element.open), false, "editing tools start collapsed");
+    await panel.locator("#count-help > summary").click();
+    assert.ok(await panel.locator("#count-note").isVisible(), "the full count explanation remains available");
+    await panel.locator("#count-help > summary").click();
     assert.equal(await panel.locator("#breakdown details").count(), 0, "without addresses no type can be opened");
     assert.ok(await panel.locator("#sources-box").isHidden());
+    await mkdir(resolve("test-results"), { recursive: true });
+    for (const { width, zoom, name } of [
+      { width: 360, zoom: 1, name: "360" }, { width: 300, zoom: 1, name: "300" }, { width: 720, zoom: 2, name: "zoom" },
+    ]) {
+      await panel.setViewportSize({ width, height: 900 });
+      await panel.evaluate((zoom) => { document.body.style.zoom = String(zoom); }, zoom);
+      assert.ok(await panel.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `overview fits at ${name}`);
+      await panel.screenshot({ path: resolve(`test-results/panel-overview-${name}.png`), fullPage: true });
+    }
     await panel.close();
     await browserSession.detach();
     console.log("PASS unmodified toolbar grant, real side panel, statistics and menu registration");
@@ -541,7 +585,8 @@ try {
     const tabTarget = async () => (await browserSession.send("Target.getTargets", { filter: [{ type: "tab" }] }))
       .targetInfos.find((t) => t.url === site.url());
     await browserSession.send("Extensions.triggerAction", { id: extId, targetId: (await tabTarget()).targetId });
-    let view = await waitPanel((v) => v.total === "1 request blocked on this page" && v.grouped, "first open");
+    let view = await waitPanel((v) => v.total === "1 request blocked on this page" && v.grouped &&
+      v.names[0]?.[0] === "Example Ad Server", "first open");
     assert.deepEqual(view.hosts, ["ads.test"]);
     // The shield click lets Chrome share matched rules: blocks are grouped by type, without a second flat list.
     assert.deepEqual([view.grouped, view.flat], ["other", false], "the custom block is grouped under Other blocks");
@@ -559,11 +604,14 @@ try {
         focus: document.activeElement === li.querySelector(".server") };
     })()`));
     assert.equal(detail.expanded, "true");
-    assert.match(detail.text, /^1 request blocked from ads\.test\.Run by Example Ads Ltd \(Estonia\)\.Category: Advertising\. Shows ads/);
+    assert.match(detail.text, /^1 request blocked from ads\.test\./);
+    assert.match(detail.text, /Run by Example Ads Ltd \(Estonia\)\.Category: Advertising\. Shows ads/);
     assert.match(detail.text, /Blocked requests \(paths without query strings\)\/pixel\.pngAd image1 request/);
     assert.match(detail.text, /Allow lets ads\.test load on news\.test only\./);
     assert.equal(detail.link, "https://ads.test/privacy");
     assert.equal(detail.linkText, "Example Ads Ltd privacy policy (opens in a new tab)");
+    assert.equal(await panelEval(`document.querySelector(".server-detail:not([hidden]) .company-info").open`), false,
+      "company background stays collapsed so request paths come first");
     await panelEval(`document.querySelector('#blocked li[data-host="ads.test"] .server').click()`);
 
     await site.goto(`${origin}/trackers`);
@@ -652,10 +700,62 @@ try {
     assert.equal(expanded.count, 16, "all endpoint counts add up after more requests arrive");
     console.log("PASS request details: nine blocks from one tracker, endpoint/type counts add up, more than five paths shown, query strings omitted, narrow/zoomed layouts fit; Chrome Extensions copyright");
 
+    await site.goto(`${origin}/page-risks`);
+    await waitPanel((v) => v.total === "Nothing blocked on this page yet", "page-risk fixture");
+    await panelEval(`(() => {
+      document.querySelector("#page-checks > details").open = true;
+      const api = chrome.scripting;
+      globalThis.__execute = api.executeScript.bind(api);
+      api.executeScript = async (...args) => {
+        const result = await globalThis.__execute(...args);
+        globalThis.__pageSignals = result[0]?.result;
+        return result;
+      };
+      document.querySelector("#check-page").click();
+    })()`);
+    let checked = await waitPanel((v) => v.checkText.includes("Known-threat domains were not checked"), "limited check without a threat list");
+    assert.match(checked.checkText, /page uses HTTP and contains a password field/);
+    assert.match(checked.checkText, /Password forms target insecure HTTP: unsafe-form\.test/);
+    assert.match(checked.checkText, /password form is configured to use GET/);
+    assert.doesNotMatch(checked.checkText, /page is safe|safe to use/i);
+    const signals = await panelEval("globalThis.__pageSignals");
+    assert.deepEqual(signals.insecurePasswordHosts, ["unsafe-form.test", "clobbered-form.test"],
+      "named controls cannot shadow form accessors; secure forms and inactive overrides are not flagged");
+    assert.doesNotMatch(JSON.stringify(signals), /private-password|private-message|private-token|private-path|token=/,
+      "page checks return domains and form flags, never field values or private URL components");
+    await panelEval("chrome.scripting.executeScript = globalThis.__execute; delete globalThis.__execute; delete globalThis.__pageSignals;");
+    const cacheKey = "https://filters.invalid/page-risk-fixture";
+    const threatData = { network: packNetworkRules(convertFilters("||malware.test^").network), cosmetic: [] };
+    const subscriptions = await setup.evaluate(async ({ key, data }) => {
+      await (await caches.open("filter-data")).put(key, Response.json(data));
+      return (await chrome.storage.local.get("settings")).settings.subscriptions;
+    }, { key: cacheKey, data: threatData });
+    await saveFrom(setup, { subscriptions: [...subscriptions, { id: "threats",
+      url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/tif.mini.txt",
+      key: cacheKey, updated: Date.now(), network: threatData.network.length, cosmetic: 0, skipped: 0 }] });
+    await waitPanel((v) => v.checkText === "", "settings changes invalidate earlier page checks");
+    await panelEval('document.querySelector("#check-page").click()');
+    checked = await waitPanel((v) => /1 of \d+ inspected domains match/.test(v.checkText), "local known-threat lookup");
+    assert.match(checked.checkText, /malware\.test/);
+    assert.doesNotMatch(checked.checkText, /private-password|private-message|private-token|token=/);
+    const riskView = await live.newPage();
+    await riskView.goto(`chrome-extension://${extId}/panel.html?tabId=${siteTab}`);
+    await riskView.setViewportSize({ width: 360, height: 900 });
+    await riskView.locator("#page-checks > details > summary").click();
+    await riskView.locator("#check-page").click();
+    await riskView.waitForFunction(() => /1 of \d+ inspected domains match/.test(document.querySelector("#page-check-result").textContent));
+    assert.ok(await riskView.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "page-check results fit a narrow panel");
+    await riskView.screenshot({ path: resolve("test-results/page-checks-360.png"), fullPage: true });
+    await riskView.close();
+    await site.bringToFront();
+    await saveFrom(setup, { subscriptions });
+    console.log("PASS on-demand page checks: local known-threat lookup, explicit limited coverage without a list, insecure password forms, no field values or private URL components");
+
     // The reported bug: after a cross-site navigation the panel showed "Counts unavailable".
     // The previous page sends a blocked beacon while unloading; it must not count against the next page.
     await site.goto(`${origin}/beacon`);
     await waitPanel((v) => v.total === "Nothing blocked on this page yet", "beacon page");
+    assert.equal((await panelView()).checkText, "", "navigation clears the previous page's safety result");
     await worker.evaluate(() => chrome.webRequest.onErrorOccurred.addListener((d) => {
       if (d.url.includes("beacon.test")) globalThis.beaconSeen = d.error;
     }, { urls: ["<all_urls>"] }));
@@ -665,9 +765,11 @@ try {
     view = await panelView();
     assert.equal(await worker.evaluate(() => globalThis.beaconSeen), "net::ERR_BLOCKED_BY_CLIENT", "the unload beacon was sent and blocked");
     assert.deepEqual([view.total, view.hosts], ["1 request blocked on this page", ["ads.test"]], "the unload beacon is not counted here");
-    // Chrome withholds matched rules after a cross-site navigation: the servers stay listed, ungrouped.
-    assert.deepEqual([view.grouped, view.flat], ["", true]);
-    assert.match(view.note, /Click the shield to sort them into ads and trackers\./);
+    // Chrome still withholds rules, but the service-based overview remains available and is labeled.
+    view = await waitPanel((v) => v.grouped === "ads" && v.serviceBased, "service-based overview without matched rules");
+    assert.deepEqual([view.grouped, view.flat], ["ads", false]);
+    assert.deepEqual(view.overview, { ads: 1, trackers: 0, other: 0, unclassified: 0 });
+    assert.match(view.note, /known service roles, not matched filter rules/);
     await assert.rejects(worker.evaluate((tabId) => chrome.declarativeNetRequest.getMatchedRules({ tabId }), siteTab), /activeTab/,
       "negative control: Chrome withholds matched rules here, so the count must come from the live log");
     await panelEval("globalThis.__keep = 1");
@@ -675,7 +777,7 @@ try {
     await site.goto(`http://othernews.test:${address.port}/nested`);
     view = await waitPanel((v) => v.total === "1 request blocked on this page" && v.keep === 1, "same-site navigation");
     // Chrome still withholds them here, without the panel asking again: the hint stays.
-    assert.match(view.note, /Click the shield to sort them into ads and trackers\./);
+    assert.match(view.note, /known service roles, not matched filter rules/);
 
     // Stop only the extension worker, then block a new request: the panel reconnects and keeps counting.
     const swTarget = (await browserSession.send("Target.getTargets")).targetInfos
@@ -1198,6 +1300,7 @@ try {
   await panelPage.getByRole("switch", { name: "Paused on this site" }).click();
   await panelPage.getByRole("switch", { name: "Blocking on this site" }).waitFor();
   await page.waitForFunction(() => getComputedStyle(document.querySelector(".ad-slot")).display === "none");
+  await panelPage.locator("#page-tools > summary").click();
   await page.locator(".sba-e2e-target").click({ button: "right" });
   const picked = await panelPage.evaluate(async (id) => {
     await chrome.scripting.executeScript({ target: { tabId: id }, files: ["picker.js"] });
@@ -1281,6 +1384,7 @@ try {
   const framedTabId = await worker.evaluate(async (url) => (await chrome.tabs.query({ url })).at(0)?.id, `${origin}/framed`);
   const framedPanel = await context.newPage();
   await framedPanel.goto(`chrome-extension://${extensionId}/panel.html?tabId=${framedTabId}`);
+  await framedPanel.locator("#page-tools > summary").click();
   await framedPanel.getByRole("button", { name: "Pick an ad" }).click();
   await framedPanel.waitForFunction(() => document.querySelector("#status").textContent.includes("Click an item"));
   await framed.bringToFront();
@@ -1333,6 +1437,7 @@ try {
   const cardsTab = await worker.evaluate(async (url) => (await chrome.tabs.query({ url })).at(0)?.id, `${origin}/cards`);
   const cardsPanel = await context.newPage();
   await cardsPanel.goto(`chrome-extension://${extensionId}/panel.html?tabId=${cardsTab}`);
+  await cardsPanel.locator("#page-tools > summary").click();
   const pickOn = async (selector) => {
     await cardsPanel.getByRole("button", { name: "Pick an ad" }).click();
     await cardsPanel.waitForFunction(() => document.querySelector("#status").textContent.includes("Click an item"));

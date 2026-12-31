@@ -1,12 +1,13 @@
 import { convertFilters, networkPath, networkPathHelp } from "../shared/filters.js";
 import { domainMatches, getSettings, pausedEntry, saveSettings, siteExcluded, type Settings } from "../shared/settings.js";
 import { countBlocks, sortBlocks, type BlockedHost, type BlockedSource, type Group, type HiddenSection, type ListInfo, type SortedBlocks } from "../shared/stats.js";
-import { blockedWhat, categoryPhrases, describeHost, oftenNeeded, type Entities, type HostInfo } from "../shared/entities.js";
+import { blockedWhat, categoryPhrases, describeHost, groupByService, oftenNeeded, type Entities, type HostInfo } from "../shared/entities.js";
 import { addLine, hideSources, insertLine, lineIndex, readRules, removeLine, type RuleItem } from "../shared/my-rules.js";
 import { toolbarTitle } from "../shared/toolbar.js";
 import { tabChange } from "./tab-change.js";
 import { validUserSelector } from "./selectors.js";
 import { showRelease } from "./footer.js";
+import { pageChecks } from "./page-checks.js";
 
 showRelease();
 
@@ -57,6 +58,7 @@ async function activeTab(): Promise<chrome.tabs.Tab> {
 }
 
 const ready = () => tabId >= 0 && Boolean(page);
+const resetPageChecks = pageChecks(() => ready() ? { tabId, url: page!.href, generation: pageGen } : undefined);
 
 async function sendToPage(message: object): Promise<void> {
   if (!ready()) throw new Error("This page is still loading.");
@@ -114,10 +116,10 @@ function applyState(settings: Settings): void {
   toggle.toggleAttribute("disabled", paused && !entry);
   if (!paused) {
     $("switch-label").textContent = "Blocking on this site";
-    $("switch-note").textContent = "Turning it off pauses blocking and hiding here, then reloads the page.";
+    $("switch-note").textContent = "Pauses blocking and hiding here, then reloads the page.";
   } else if (entry === hostname) {
     $("switch-label").textContent = "Paused on this site";
-    $("switch-note").textContent = "Nothing is blocked or hidden here. Turning it on reloads the page.";
+    $("switch-note").textContent = "Resumes blocking and hiding, then reloads the page.";
   } else if (entry) {
     $("switch-label").textContent = `Paused on ${entry}`;
     $("switch-note").textContent = `The pause covers ${entry} and its subdomains. Turning it on resumes all of them.`;
@@ -130,11 +132,13 @@ function applyState(settings: Settings): void {
   // While paused there is nothing to hide or block here; the switch explains the state.
   $("hide").hidden = paused;
   $("network").hidden = paused;
+  $("page-tools").hidden = paused;
   if (paused) {
     picking = false;
     showSelection(false);
   }
-  $("health").textContent = `Level: ${settings.preset}. Change protection in Settings.`;
+  $("health").textContent = `Level: ${settings.preset}. Threat list: ${settings.subscriptions.some((s) => s.id === "threats") ? "on" : "off"}. Change protection in Settings.`;
+  resetPageChecks();
   renderNetwork();
   renderBlocks();
   renderHidden();
@@ -169,12 +173,15 @@ const here = (entry: BlockedHost) => allowFrame !== undefined && allowFrame > 0 
 const hereFirst = (hosts: BlockedHost[]) => [...hosts].sort((a, b) => Number(here(b)) - Number(here(a)));
 const allowedFilters = () => new Set((panelSettings?.customFilters ?? "").split(/\r?\n/));
 
-// Who runs each server: Ghostery's tracker database, loaded once when the panel opens.
+// Company data is not needed in counts-only mode.
 let names: Entities | undefined;
-void fetch("data/entities.json").then((response) => response.ok ? response.json() : undefined).then((db: Entities | undefined) => {
-  names = db;
-  if (db) renderBlocks();
-}).catch(() => undefined);
+let namesLoad: Promise<void> | undefined;
+function loadNames(): void {
+  namesLoad ??= fetch("data/entities.json").then((response) => response.ok ? response.json() : undefined).then((db: Entities | undefined) => {
+    names = db;
+    if (db) renderBlocks();
+  }).catch(() => undefined);
+}
 const regions = (() => { try { return new Intl.DisplayNames(["en"], { type: "region" }); } catch { return undefined; } })();
 // The registrable part of a host, near enough for "part of the site you're on": news.bbc.co.uk -> bbc.co.uk.
 function siteOf(host: string) {
@@ -211,18 +218,19 @@ function hostName(host: string) {
 
 function serverDetail(entry: BlockedHost, info: HostInfo | undefined, group: Group): HTMLElement[] {
   const parts: HTMLElement[] = [paragraph(bold(plural(entry.count, "request", "requests")), " blocked from ", bold(entry.host), ".")];
+  const about: HTMLElement[] = [];
   if (info?.company) {
     const country = info.country && regions?.of(info.country);
-    parts.push(paragraph("Run by ", bold(info.company), country ? ` (${country}).` : "."));
+    about.push(paragraph("Run by ", bold(info.company), country ? ` (${country}).` : "."));
   }
   if (info) {
-    parts.push(paragraph(`Category: ${info.categoryName}. ${categoryPhrases[info.category] ?? ""}${
+    about.push(paragraph(`Category: ${info.categoryName}. ${categoryPhrases[info.category] ?? ""}${
       oftenNeeded.has(info.category) ? " Sites sometimes need this to work." : ""}`));
-    if (info.about) parts.push(paragraph(info.about));
+    if (info.about) about.push(paragraph(info.about));
   } else {
-    parts.push(paragraph(`This server isn’t in Ghostery’s tracker database, so its owner is unknown. ${listReason[group] ?? "Your filter lists block it."}`));
+    about.push(paragraph(`This server isn’t in Ghostery’s tracker database, so its owner is unknown. ${listReason[group] ?? "Your filter lists block it."}`));
   }
-  if (siteOf(entry.host) === siteOf(hostname)) parts.push(paragraph(`It’s part of ${siteOf(hostname)}, the site you’re on.`));
+  if (siteOf(entry.host) === siteOf(hostname)) about.push(paragraph(`It’s part of ${siteOf(hostname)}, the site you’re on.`));
   if (group === "threats") parts.push(paragraph("A match does not mean your computer is infected."));
   const requests = [...(entry.requests ?? [])].sort((a, b) => b.count - a.count || a.path.localeCompare(b.path) || a.type.localeCompare(b.type));
   if (requests.length) {
@@ -256,7 +264,7 @@ function serverDetail(entry: BlockedHost, info: HostInfo | undefined, group: Gro
     parts.push(paragraph(bold("Previously recorded paths"), " (counts unavailable)"), files);
   }
   const missing = entry.count - requests.reduce((sum, request) => sum + request.count, 0);
-  if (missing > 0) parts.push(paragraph(`${plural(missing, "request has", "requests have")} no recorded path details. Reload the page to start a fresh log; up to 50 path entries are kept per server and 1,000 per page. The same path in another frame or request type counts again toward these limits.`));
+  if (missing > 0) parts.push(paragraph(`${plural(missing, "request has", "requests have")} no recorded paths. Reload to start fresh. Limits: 50 path entries per server and 1,000 per page; frames and request types count separately.`));
   if (info?.link) {
     const link = document.createElement("a");
     link.href = info.link;
@@ -267,13 +275,20 @@ function serverDetail(entry: BlockedHost, info: HostInfo | undefined, group: Gro
     note.className = "visually-hidden";
     note.textContent = " (opens in a new tab)";
     link.append(note);
-    parts.push(paragraph(link));
+    about.push(paragraph(link));
   }
+  const details = document.createElement("details");
+  details.className = "company-info";
+  const summary = document.createElement("summary");
+  summary.textContent = "About this server";
+  details.append(summary, ...about);
+  parts.push(details);
   parts.push(paragraph(`Allow lets ${entry.host} load on ${hostname} only. The page reloads.`));
   return parts;
 }
 
 function sourceItem(entry: BlockedHost, allowed: Set<string>, group: Group): HTMLLIElement {
+  loadNames();
   const info = names ? describeHost(names, entry.host) : undefined;
   const key = `${group}|${entry.host}`;
   const open = openServers.has(key);
@@ -354,6 +369,8 @@ function renderBreakdown(counts: Record<Group, number>, groups?: SortedBlocks["g
     if (group === "unsorted" && !count) return [];
     const item = document.createElement("li");
     item.dataset.group = group;
+    item.hidden = !count && group !== "ads" && group !== "trackers";
+    if (group === "unsorted" && !matched) label = "Unclassified";
     const name = document.createElement("span");
     name.className = "label";
     name.textContent = label;
@@ -413,6 +430,9 @@ function renderBlocks(): void {
   const stats = panelSettings?.controls.panelCount ?? true;
   box.hidden = !page || paused || (!stats && !allowRequested);
   if (box.hidden) return;
+  $("count-help").hidden = !stats;
+  $("classification-note").hidden = true;
+  countStatus("");
   $("total").hidden = !stats;
   $("reload-box").hidden = !stale;
   if (stale) {
@@ -424,7 +444,7 @@ function renderBlocks(): void {
   $("see-blocked-box").hidden = live;
   if (!live) {
     $("sources-box").hidden = !allowRequested;
-    $("allow-help").textContent = "To see what was blocked and allow it, choose Show what was blocked.";
+    $("allow-help").textContent = "Choose Enable request details to see servers and paths.";
     $("sources").replaceChildren();
     $("more-sources").hidden = true;
     renderLastCheck();
@@ -432,9 +452,12 @@ function renderBlocks(): void {
   }
   const total = blocks?.total ?? 0;
   $("total").textContent = total ? `${plural(total, "request", "requests")} blocked on this page` : "Nothing blocked on this page yet";
-  const sorted = stats && matched ? sortBlocks({ total, sources: blocks?.sources ?? [] }, matched.matches, matched.lists) : undefined;
-  if (sorted?.waiting) refreshBreakdownSoon();
   const hosts = blocks?.hosts ?? [];
+  const serviceBased = stats && !matched;
+  const sorted = stats ? matched ? sortBlocks({ total, sources: blocks?.sources ?? [] }, matched.matches, matched.lists)
+    : groupByService(total, hosts, names) : undefined;
+  $("classification-note").hidden = !serviceBased;
+  if (sorted?.waiting) refreshBreakdownSoon();
   keepFocus(() => {
     $("breakdown").hidden = !sorted;
     if (sorted) renderBreakdown(sorted.counts, sorted.groups);
@@ -449,9 +472,13 @@ function renderBlocks(): void {
     "Counts are requests, not unique trackers or companies; repeated requests count separately. Hidden items are not counted.",
     total > hosts.reduce((sum, host) => sum + host.count, 0) ? "Some requests have no recorded server details." : "",
     sorted?.waiting ? "Click the shield to sort new blocks." : "",
-    !sorted && (countProblem || readRefused) && hosts.length ? "Click the shield to sort them into ads and trackers." : "",
+    serviceBased ? "Categories use known service roles, not matched filter rules. Unknown sources remain unclassified. Click the shield for filter-list categories." : "",
     sorted && panelSettings?.subscriptions.some((s) => s.id === "threats") ? "A threat match does not mean infection." : "",
   ].filter(Boolean).join(" ");
+}
+function countStatus(text: string): void {
+  $("count-status").textContent = text;
+  $("count-status").hidden = !text;
 }
 $("more-sources").addEventListener("click", () => {
   showAll = !showAll;
@@ -473,6 +500,7 @@ function renderLastCheck(): void {
     $("breakdown").hidden = true;
     const counting = !countProblem && !readRefused;
     $("total").textContent = counting ? "Counting…" : "Click the shield to count";
+    if (!counting) countStatus("Use the shield in Chrome's toolbar to refresh.");
     $("count-note").textContent = counting ? "" : countProblem === "limited"
       ? "Chrome limits how often StanBlocksAds can check by itself. Click the StanBlocksAds shield in the toolbar to count this page."
       : "Chrome shares counts for this page after you click the StanBlocksAds shield in the toolbar. For live counts, give StanBlocksAds access to websites in Settings.";
@@ -483,6 +511,7 @@ function renderLastCheck(): void {
   renderBreakdown({ ...count, unsorted: 0 });
   $("breakdown").hidden = false;
   $("total").textContent = `${plural(count.total, "request", "requests")} blocked on this page`;
+  if (countProblem) countStatus("Counts from the last check. Click the shield to refresh.");
   $("count-note").textContent = ["Counts are requests, not unique trackers or companies; repeated requests count separately. Hidden items are not counted.",
     threatsOn ? "A threat match does not mean infection." : "Turn on the threat list in Extra filters for threat counts.",
     countProblem ? "These are the counts from the last check. Click the shield to update them." : ""].filter(Boolean).join(" ");
@@ -616,6 +645,7 @@ function renderAllowed(): void {
   const items = readRules(panelSettings?.customFilters ?? "").filter((item): item is RuleItem & { kind: "allow" } =>
     item.kind === "allow" && (!item.site || domainMatches(hostname, item.site)));
   $("allowed-box").hidden = !page || paused || !items.length;
+  if (items.length) loadNames();
   const shown = JSON.stringify([hostname, Boolean(names), ready(), items.map((item) => item.line)]);
   if (shown === allowedShown) return;
   allowedShown = shown;
@@ -824,6 +854,7 @@ function connect(): void {
     // Each of these comes from a click, which also lets Chrome share this page's counts again.
     if (["PICK_CONTEXT", "ALLOW_CONTEXT", "REFRESH_COUNTS"].includes(message.type)) readRefused = false;
     if (message.type === "PICK_CONTEXT") {
+      $<HTMLDetailsElement>("page-tools").open = true;
       void pick(message);
       void loadBlocks();
     }
@@ -889,6 +920,7 @@ async function start(): Promise<void> {
     void loadHidden();
     const preview = state.preview;
     if (!paused && preview?.tabId === tabId && preview.site === hostname) {
+      $<HTMLDetailsElement>("page-tools").open = true;
       $<HTMLDetailsElement>("network").open = true;
       hostnameInput.value = preview.hostname;
       pathInput.value = preview.path;
@@ -900,6 +932,7 @@ async function start(): Promise<void> {
   } catch (error) {
     tabId = -1;
     page = undefined;
+    resetPageChecks();
     const tabParam = Number(new URLSearchParams(location.search).get("tabId"));
     waitingTab = tabParam > 0 ? tabParam
       : (await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []))[0]?.id;
@@ -1186,6 +1219,7 @@ chrome.tabs.onUpdated.addListener((id, change, tab) => {
   // A new document gets new matched rules and hides once it loads.
   if (change.status === "loading") {
     pageGen++;
+    resetPageChecks();
     matched = undefined;
     countProblem = undefined;
     stale = false;

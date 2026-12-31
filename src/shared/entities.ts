@@ -1,7 +1,7 @@
 // Who runs a blocked server and what kind of service it is. The data is an adaptation of Ghostery's
 // Tracker Database (CC BY-NC-SA 4.0, see CREDITS), compacted at build time into data/entities.json.
 // The plain-language wording below is StanBlocksAds' own.
-import type { Group } from "./stats.js";
+import type { BlockedHost, Group, SortedBlocks } from "./stats.js";
 
 export type Entities = {
   /** category id -> category name */
@@ -69,6 +69,22 @@ export function describeHost(db: Entities, host: string): HostInfo | undefined {
     };
   }
   return undefined;
+}
+
+export function groupByService(total: number, hosts: BlockedHost[], db?: Entities): SortedBlocks {
+  const counts = { ads: 0, trackers: 0, threats: 0, other: 0, unsorted: 0 };
+  const groups: SortedBlocks["groups"] = { ads: [], trackers: [], threats: [], other: [], unsorted: [] };
+  let retained = 0;
+  for (const host of hosts) {
+    const info = db && describeHost(db, host.host);
+    const group: Group = !info ? "unsorted" : info.category === "advertising" || info.category === "pornvertising" ? "ads"
+      : info.category === "site_analytics" ? "trackers" : "other";
+    counts[group] += host.count;
+    groups[group].push(host);
+    retained += host.count;
+  }
+  counts.unsorted += Math.max(0, total - retained);
+  return { counts, groups, waiting: 0 };
 }
 
 export const categoryPhrases: Record<string, string> = {
