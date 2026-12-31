@@ -23,7 +23,7 @@ loaded unpacked. It does not use telemetry, remote code, or account sync.
 Use the extension only on devices and browsers where its installation is
 permitted. To update, run `npm run build` again and press **Reload** on the
 extension. The build needs an internet connection. `npm run package` creates
-`StanBlocksAds-1.5.4.zip` from the last public-list build. Extract it before
+`StanBlocksAds-1.5.5.zip` from the last public-list build. Extract it before
 loading on a second permitted computer. Keep the previous directory for
 rollback: replace the files in place and reload. Device settings stay local.
 The footer of the side panel and Settings shows the installed version and when
@@ -117,9 +117,9 @@ that copy was built (local time), so you can tell which copy is running.
   from Ghostery's Tracker Database, and what was blocked, such as "Ad image ·
   securepubads.g.doubleclick.net", with a count and **Allow** (adds
   `@@||server^$top=site` to My rules, reloads, Undo available). Open a row for
-  who runs the server and where the company is based, what kind of service it
-  is, and each recorded request path with its resource type and blocked count,
-  plus a link to the company's privacy page. Up to 50 path entries per server
+  each recorded request path with its resource type and blocked count.
+  **About this server** holds company background and its privacy link.
+  Up to 50 path entries per server
   and 1,000 per page are retained; the same path in another frame or request
   type counts again toward these limits. Query strings, fragments and
   semicolon-delimited path parameters are omitted; any
@@ -136,10 +136,21 @@ that copy was built (local time), so you can tell which copy is running.
   per 10 minutes. A read made during the click on the shield (or on a
   StanBlocksAds menu item) is never limited, so a click always counts the page;
   when an automatic read is refused, the panel keeps the page's last counts.
-  Before a click on the shield, the servers are listed without types. Without
+  When Chrome has not shared matched rules, the overview remains visible
+  using clearly labeled service-based categories from the local tracker
+  database. Unknown or omitted requests remain **Unclassified**, and all
+  categories still add up to the exact total. Counts and company explanations
+  are under optional disclosures; picker and manual blocking are in **Page tools**. Without
   access to all websites (access to single sites only shows some of the
   blocks), Chrome shares only counts, after a click on the shield, and
-  **Show what was blocked** asks Chrome for access and reloads the page.
+  **Enable request details** asks Chrome for access and reloads the page.
+  **Check page risks → Run check** performs an on-demand local check of
+  referenced domains and insecure password-form settings. Known-threat domain
+  checks use the HaGeZi list already enabled in **Extra filters**; otherwise
+  the result explicitly says that domains were not checked. The check never
+  reads field values or uploads page content, and does not run continuously.
+  If Chrome asks for access to this site, that permission stays granted until
+  you revoke it in Chrome's extension settings.
   Pages that were already open when StanBlocksAds was installed or updated have
   no counts or hidden list: the panel says **Reload to count this page**. On an
   update Chrome turns the bundled lists back to their defaults (ads and

@@ -133,6 +133,129 @@ export type HiddenSection = { selector: string; count: number; text: string; tag
 // `waiting` counts the unsorted requests a later read of matched rules can still sort.
 export type SortedBlocks = { counts: Record<Group, number>; groups: Record<Group, BlockedHost[]>; waiting: number };
 
+function closestMatches(requests: { at: number }[], rules: { at: number; kind: Category }[], tolerance: number) {
+  const kinds: (Category | undefined)[] = [];
+  let paired = 0;
+  if (!(tolerance >= 0) || !requests.length || !rules.length) return { kinds, paired };
+  const candidates: [number, number, number][] = [];
+  let first = 0;
+  let dense = false;
+  const limit = Math.max(1024, requests.length * 2);
+  sparse: for (let i = 0; i < requests.length; i++) {
+    while (first < rules.length && rules[first].at < requests[i].at - tolerance) first++;
+    for (let j = first; j < rules.length && rules[j].at <= requests[i].at + tolerance; j++) {
+      if (candidates.length === limit) { dense = true; break sparse; }
+      candidates.push([Math.abs(rules[j].at - requests[i].at), i, j]);
+    }
+  }
+  if (!dense) {
+    candidates.sort((a, b) => a[0] - b[0]);
+    const taken = new Set<number>();
+    for (const [, request, rule] of candidates) {
+      if (kinds[request] || taken.has(rule)) continue;
+      kinds[request] = rules[rule].kind;
+      taken.add(rule);
+      paired++;
+    }
+    return { kinds, paired };
+  }
+  candidates.length = 0;
+  const times = new Map<number, { at: number; requests: number[]; rules: number[] }>();
+  const bucket = (at: number) => {
+    let value = times.get(at);
+    if (!value) {
+      value = { at, requests: [], rules: [] };
+      times.set(at, value);
+    }
+    return value;
+  };
+  requests.forEach(({ at }, i) => bucket(at).requests.push(i));
+  rules.forEach(({ at }, i) => bucket(at).rules.push(i));
+  const groups = [...times.values()].sort((a, b) => a.at - b.at).flatMap((value) => {
+    const shared = Math.min(value.requests.length, value.rules.length);
+    for (let i = 0; i < shared; i++) {
+      kinds[value.requests[i]] = rules[value.rules[i]].kind;
+      paired++;
+    }
+    const request = value.requests.length > shared;
+    const indices = (request ? value.requests : value.rules).slice(shared);
+    return indices.length ? [{ at: value.at, request, indices, head: 0, previous: -1, next: -1 }] : [];
+  });
+  groups.forEach((group, i) => {
+    group.previous = i - 1;
+    group.next = i + 1 < groups.length ? i + 1 : -1;
+  });
+  type Pair = [distance: number, request: number, rule: number, left: number, right: number];
+  const queue: Pair[] = [];
+  const compare = (a: Pair, b: Pair) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+  // The next closest pair lies between adjacent timestamp groups. Equal-distance pairs retain
+  // request/rule order, without allocating every combination in a burst.
+  function offer(left: number, right: number) {
+    if (left < 0 || right < 0) return;
+    const a = groups[left], b = groups[right];
+    if (a.request === b.request) return;
+    const request = a.request ? a : b, rule = a.request ? b : a;
+    // Keep the original inclusive window: subtraction can round decimal boundary times differently.
+    if (rule.at < request.at - tolerance || rule.at > request.at + tolerance) return;
+    const pair: Pair = [b.at - a.at, request.indices[request.head], rule.indices[rule.head], left, right];
+    let i = queue.length;
+    queue.push(pair);
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      if (compare(queue[parent], pair) <= 0) break;
+      queue[i] = queue[parent];
+      i = parent;
+    }
+    queue[i] = pair;
+  }
+  function take(): Pair {
+    const first = queue[0], last = queue.pop()!;
+    if (queue.length) {
+      let i = 0;
+      while (i * 2 + 1 < queue.length) {
+        let child = i * 2 + 1;
+        if (child + 1 < queue.length && compare(queue[child + 1], queue[child]) < 0) child++;
+        if (compare(last, queue[child]) <= 0) break;
+        queue[i] = queue[child];
+        i = child;
+      }
+      queue[i] = last;
+    }
+    return first;
+  }
+  function remove(i: number) {
+    const { previous, next } = groups[i];
+    if (previous >= 0) groups[previous].next = next;
+    if (next >= 0) groups[next].previous = previous;
+  }
+  for (let i = 1; i < groups.length; i++) offer(i - 1, i);
+  while (queue.length) {
+    const [, request, rule, left, right] = take();
+    const a = groups[left], b = groups[right];
+    if (a.next !== right || a.head >= a.indices.length || b.head >= b.indices.length ||
+        (a.request ? a : b).indices[(a.request ? a : b).head] !== request ||
+        (a.request ? b : a).indices[(a.request ? b : a).head] !== rule) continue;
+    kinds[request] = rules[rule].kind;
+    paired++;
+    a.head++;
+    b.head++;
+    const previous = a.previous, next = b.next;
+    const keepLeft = a.head < a.indices.length, keepRight = b.head < b.indices.length;
+    if (!keepLeft) remove(left);
+    if (!keepRight) remove(right);
+    if (keepLeft) {
+      offer(a.previous, left);
+      offer(left, a.next);
+    }
+    if (keepRight) {
+      if (!keepLeft) offer(b.previous, right);
+      offer(right, b.next);
+    }
+    if (!keepLeft && !keepRight) offer(previous, next);
+  }
+  return { kinds, paired };
+}
+
 // Chrome says which rule (and so which list) blocked a request, but not its address; the live log has
 // the address but not the rule. Both record the time of the block, a fraction of a millisecond apart,
 // so each blocked request is paired with the closest matched rule. Matches without a request (the
@@ -147,22 +270,7 @@ export function sortBlocks(log: { total: number; sources: BlockedSource[] }, mat
     const kind = category(match.rule, lists);
     return kind ? [{ kind, at: match.timeStamp }] : [];
   }).sort((a, b) => a.at - b.at);
-  const pairs: [number, number, number][] = [];
-  let first = 0;
-  requests.forEach((request, i) => {
-    while (first < rules.length && rules[first].at < request.at - tolerance) first++;
-    for (let j = first; j < rules.length && rules[j].at <= request.at + tolerance; j++) {
-      pairs.push([Math.abs(rules[j].at - request.at), i, j]);
-    }
-  });
-  pairs.sort((a, b) => a[0] - b[0]);
-  const kinds: (Category | undefined)[] = [];
-  const taken = new Set<number>();
-  for (const [, i, j] of pairs) {
-    if (kinds[i] || taken.has(j)) continue;
-    kinds[i] = rules[j].kind;
-    taken.add(j);
-  }
+  const { kinds, paired } = closestMatches(requests, rules, tolerance);
   const names: Group[] = ["ads", "trackers", "threats", "other", "unsorted"];
   const hosts = Object.fromEntries(names.map((name) => [name, new Map<string, BlockedHost>()])) as Record<Group, Map<string, BlockedHost>>;
   const counts = Object.fromEntries(names.map((name) => [name, 0])) as Record<Group, number>;
@@ -187,5 +295,5 @@ export function sortBlocks(log: { total: number; sources: BlockedSource[] }, mat
   }
   counts.unsorted = Math.max(0, log.total - counts.ads - counts.trackers - counts.threats - counts.other);
   const groups = Object.fromEntries(names.map((name) => [name, byCount(hosts[name])])) as Record<Group, BlockedHost[]>;
-  return { counts, groups, waiting: requests.length - taken.size };
+  return { counts, groups, waiting: requests.length - paired };
 }

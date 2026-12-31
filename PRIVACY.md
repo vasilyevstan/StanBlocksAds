@@ -1,6 +1,6 @@
 # StanBlocksAds privacy policy
 
-Effective December 28, 2026 · Version 1.5.4
+Effective December 31, 2026 · Version 1.5.5
 
 StanBlocksAds filters ads, trackers and other unwanted page elements. It
 does not require an account, run analytics, sell data, or send your browsing
@@ -28,6 +28,20 @@ history, page contents or personal filters to the developer.
 - The names of the companies behind blocked servers come from a copy of
   Ghostery's Tracker Database included in the extension. Looking a server up
   happens on your device; nothing is sent to Ghostery or anyone else.
+  When Chrome has not shared matched rule categories, this data also supplies
+  an explicitly labeled service-based overview. Unknown requests stay unclassified.
+- **Check page risks** runs only when you choose **Run check**. It inspects
+  up to 1,000 domain references and password-form settings on the current
+  top-level page, retaining at most 200 domain names for the check. It does
+  not read password or other field values, or collect page text, URL paths,
+  query strings or fragments. Known-threat domain checks use the already
+  downloaded HaGeZi threat list only when it is enabled. No page data is
+  sent to a reputation service, and the check does not download a list.
+  Results remain in the open panel's memory and are cleared on navigation or
+  closing the panel. Chrome keeps any site-access permission you grant until
+  you revoke it in Chrome; closing the panel does not revoke that permission.
+  This is a limited check of listed domains and HTML
+  password-form configuration, not a scan of every possible kind of harmful content.
 - With **Remove tracking codes from opened links** on (Strict, or chosen under
   Fine-tune), Chrome removes common tracking parameters, such as `utm_source`
   and `fbclid`, from the address of a page you open before it loads. The
@@ -75,8 +89,8 @@ session storage and are cleared on completion, cancellation or session end.
 Local settings persist across restarts. Removing the extension clears its
 local extension data; files you saved separately remain on your device.
 
-StanBlocksAds uses this information only for the filtering, customization
-and status features described here, not for advertising or profiling.
+StanBlocksAds uses this information only for the filtering, customization,
+page checks and status features described here, not for advertising or profiling.
 Its use of information received from Chrome APIs follows the
 [Chrome Web Store User Data Policy](https://developer.chrome.com/docs/webstore/program-policies/user-data-faq),
 including the Limited Use requirements.
