@@ -731,7 +731,7 @@ try {
       return (await chrome.storage.local.get("settings")).settings.subscriptions;
     }, { key: cacheKey, data: threatData });
     await saveFrom(setup, { subscriptions: [...subscriptions, { id: "threats",
-      url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/tif.mini.txt",
+      url: "https://hagezi-mirror.dnsbunker.org/adblock/tif.mini.txt",
       key: cacheKey, updated: Date.now(), network: threatData.network.length, cosmetic: 0, skipped: 0 }] });
     await waitPanel((v) => v.checkText === "", "settings changes invalidate earlier page checks");
     await panelEval('document.querySelector("#check-page").click()');

@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { convertFilters, cosmeticsForHost, indexCosmetics, networkPath, packNetworkRules } from "../../src/shared/filters.js";
-import { compileList } from "../../src/background/subscriptions.js";
-import { subscriptionURL } from "../../src/shared/sources.js";
+import { compileList, updateSubscriptions } from "../../src/background/subscriptions.js";
+import { sources, subscriptionURL } from "../../src/shared/sources.js";
+import { DEFAULT_SETTINGS, type Subscription } from "../../src/shared/settings.js";
 import { countBlocks, numberRules, recordBlock, sortBlocks, type BlockLog } from "../../src/shared/stats.js";
 
 describe("filter conversion", () => {
@@ -278,5 +279,38 @@ describe("filter conversion", () => {
     const result = convertFilters("##.ad { display:none }\n##div:has-text(ad)");
     expect(result.cosmetic).toHaveLength(0);
     expect(result.skipped.unsupported_cosmetic).toBe(2);
+  });
+});
+
+describe("list refresh", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const retired = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/tif.mini.txt";
+  const custom = "https://lists.example/custom.txt";
+  const saved = (id: string, url: string): Subscription =>
+    ({ id, url, key: `https://filters.invalid/${id}`, updated: 0, network: 1, cosmetic: 0, skipped: 0 });
+  const withLists = (...subscriptions: Subscription[]) =>
+    ({ ...structuredClone(DEFAULT_SETTINGS), lists: { ads: false, trackers: false, cookies: false }, subscriptions });
+
+  it("downloads a catalog list from its current source after it moves, and keeps custom list addresses", async () => {
+    const requested: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      requested.push(url);
+      return new Response("[Adblock Plus]\n||malware.test^\n");
+    });
+    vi.stubGlobal("caches", { open: async () => ({ put: async () => undefined }) });
+    const result = await updateSubscriptions(withLists(saved("threats", retired), saved("custom-list", custom)), "refresh", "");
+    expect(requested).toEqual([sources.threats[1], custom]);
+    expect(result.subscriptions.map((list) => list.url)).toEqual([sources.threats[1], custom]);
+  });
+
+  it("names the host to allow when a refresh can't reach it, and keeps other download errors", async () => {
+    vi.stubGlobal("fetch", async () => { throw new TypeError("Failed to fetch"); });
+    let granted = false;
+    vi.stubGlobal("chrome", { permissions: { contains: async () => granted } });
+    await expect(updateSubscriptions(withLists(saved("threats", retired)), "refresh", ""))
+      .rejects.toThrow("Potential threats · HaGeZi TIF Mini: Allow access to hagezi-mirror.dnsbunker.org: choose Update now.");
+    granted = true;
+    await expect(updateSubscriptions(withLists(saved("threats", retired)), "refresh", ""))
+      .rejects.toThrow("Potential threats · HaGeZi TIF Mini: Failed to fetch");
   });
 });

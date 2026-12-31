@@ -1,6 +1,6 @@
 # StanBlocksAds privacy policy
 
-Effective December 31, 2026 · Version 1.5.5
+Effective December 31, 2026 · Version 1.5.6
 
 StanBlocksAds filters ads, trackers and other unwanted page elements. It
 does not require an account, run analytics, sell data, or send your browsing
@@ -69,8 +69,9 @@ choose **Update now**, or turn on daily updates, the browser requests filter
 data directly from the relevant publishers. Depending on your selections,
 these include EasyList (easylist.to), Fanboy (secure.fanboy.co.nz),
 Adblock Plus (easylist-downloads.adblockplus.org), GitHub's raw content
-service (raw.githubusercontent.com for HaGeZi and NoCoin), and any custom
-list host you specify.
+service (raw.githubusercontent.com for NoCoin), the HaGeZi maintainer's
+official mirror hosted by DNSBunker.org (hagezi-mirror.dnsbunker.org for
+the threat list), and any custom list host you specify.
 
 Each host and its delivery providers can receive your IP address, request
 time, the requested list URL including any query string, and standard
