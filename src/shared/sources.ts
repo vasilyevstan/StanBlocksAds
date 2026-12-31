@@ -5,7 +5,8 @@ export const sources: Record<string, [string, string]> = {
   ads: ["EasyList", "https://easylist.to/easylist/easylist.txt"],
   trackers: ["EasyPrivacy", "https://easylist.to/easylist/easyprivacy.txt"],
   cookies: ["EasyList Cookie List", `${fanboy}fanboy-cookiemonster.txt`],
-  threats: ["Potential threats · HaGeZi TIF Mini", "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/tif.mini.txt"],
+  // The maintainer's official mirror; his GitHub account is suspended and jsDelivr copies stop updating.
+  threats: ["Potential threats · HaGeZi TIF Mini", "https://hagezi-mirror.dnsbunker.org/adblock/tif.mini.txt"],
   acceptable: ["Acceptable Ads", `${abp}exceptionrules.txt`],
   privacy: ["Acceptable Ads without third-party tracking", `${abp}exceptionrules-privacy-friendly.txt`],
   circumvention: ["Anti-Circumvention", `${abp}abp-filters-anti-cv.txt`],
@@ -19,6 +20,11 @@ export const sources: Record<string, [string, string]> = {
   fr: ["French · Liste FR", `${abp}liste_fr.txt`],
   es: ["Spanish · EasyList Spanish", `${abp}easylistspanish.txt`],
 };
+
+// Catalog lists download from the current catalog address, so a moved source reaches existing users.
+export function listURL(list: { id: string; url: string }) {
+  return Object.hasOwn(sources, list.id) ? sources[list.id][1] : list.url;
+}
 
 export function subscriptionURL(input: string) {
   const url = new URL(input);

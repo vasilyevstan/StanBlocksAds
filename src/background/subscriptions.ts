@@ -1,5 +1,5 @@
 import { convertFilters, packNetworkRules, safeNetworkRules, type CosmeticRule, type NetworkRule } from "../shared/filters.js";
-import { sources, subscriptionURL } from "../shared/sources.js";
+import { listURL, sources, subscriptionURL } from "../shared/sources.js";
 import type { Settings, Subscription } from "../shared/settings.js";
 
 export type ListData = { network: NetworkRule[]; cosmetic: CosmeticRule[] };
@@ -26,10 +26,21 @@ export function compileList(text: string, id: string) {
 }
 
 async function download(id: string, url: string): Promise<Subscription> {
-  const response = await fetch(subscriptionURL(url), {
-    credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", cache: "no-store",
-    signal: AbortSignal.timeout(25000),
-  });
+  const source = subscriptionURL(url);
+  let response: Response;
+  try {
+    response = await fetch(source, {
+      credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", cache: "no-store",
+      signal: AbortSignal.timeout(25000),
+    });
+  } catch (error) {
+    // A daily refresh can't ask for access, e.g. after a list moved to a new host.
+    const { hostname } = new URL(source);
+    if (!await chrome.permissions.contains({ origins: [`https://${hostname}/*`] })) {
+      throw new Error(`Allow access to ${hostname}: choose Update now.`);
+    }
+    throw error;
+  }
   if (!response.ok || !response.body) throw new Error(`Download failed (HTTP ${response.status}).`);
   const reader = response.body.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -76,7 +87,7 @@ export async function updateSubscriptions(settings: Settings, operation: "refres
     if (id === "acceptable" || id === "privacy") lists = lists.filter((s) => s.id !== "acceptable" && s.id !== "privacy");
     lists = [...lists, item];
   } else {
-    const targets = new Map(lists.map((s) => [s.id, s.url]));
+    const targets = new Map(lists.map((s) => [s.id, listURL(s)]));
     for (const [key, on] of Object.entries(settings.lists)) if (on) targets.set(key, sources[key][1]);
     if (!targets.size) throw new Error("Enable a list first.");
     lists = [];

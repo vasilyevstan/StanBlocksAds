@@ -121,6 +121,13 @@ delete manifest.optional_host_permissions;
 await writeFile(manifestPath, JSON.stringify(manifest));
 let imageRequests = 0;
 let stripClicks = 0;
+// While holdImages is set, /held.png stays unanswered so its page keeps loading.
+let holdImages = false;
+const heldImages = [];
+function sendImage(response) {
+  response.writeHead(200, { "content-type": "image/gif", "cache-control": "no-store" });
+  response.end(Buffer.from("R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=", "base64"));
+}
 // Requests that reach the fixture server under /ping, as host + path + query.
 const pings = [];
 const server = createServer((request, response) => {
@@ -157,6 +164,11 @@ const server = createServer((request, response) => {
       </form>`);
     return;
   }
+  if (request.url === "/held.png") {
+    if (holdImages) heldImages.push(response);
+    else sendImage(response);
+    return;
+  }
   if (request.url === "/pixel.png" || request.url === "/count.png" || request.url === "/banner.png") {
     imageRequests++;
     response.writeHead(200, { "content-type": "image/gif", "cache-control": "no-store" });
@@ -189,7 +201,10 @@ const server = createServer((request, response) => {
     response.end(`<html><body style="margin:0"><a id="cta" href="/strip-clicked" style="display:block;height:60px;background:#ffd400">Join</a></body></html>`);
     return;
   }
-  response.end(`<html><body style="overflow:hidden"><main id="content">Legitimate article</main><article class="sba-e2e-target">Promoted item</article><div id="CookieConsentContainer">Cookie choices</div><div class="ad-slot">Advertisement</div><img id="pixel" src="http://ads.test:${address?.port ?? 0}/pixel.png"></body></html>`);
+  // At /?late the test sets the pixel's source after the page commits; /held.png keeps the page loading meanwhile.
+  const late = request.url.startsWith("/?late");
+  const pixel = late ? `<img id="pixel"><img src="/held.png" alt="">` : `<img id="pixel" src="http://ads.test:${address?.port ?? 0}/pixel.png">`;
+  response.end(`<html><body style="overflow:hidden"><main id="content">Legitimate article</main><article class="sba-e2e-target">Promoted item</article><div id="CookieConsentContainer">Cookie choices</div><div class="ad-slot">Advertisement</div>${pixel}</body></html>`);
 });
 await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
 const address = server.address();
@@ -230,6 +245,23 @@ function committedImageLoads(target) {
     img.onerror = () => done(false);
     img.src = `http://ads.test:${port}/count.png`;
   }), address.port);
+}
+
+// Chrome can drop the matched rule of an image a new page requests while it is still being parsed, so its
+// count reads 0. Open a /?late page and block its pixel from the committed document while /held.png keeps the
+// page loading: the tab completes with the block recorded.
+async function gotoWithLateBlock(target, url) {
+  holdImages = true;
+  try {
+    await target.goto(url, { waitUntil: "domcontentloaded" });
+    const hit = target.waitForEvent("requestfailed", (r) => r.url().endsWith("/pixel.png"));
+    await target.evaluate((port) => { document.querySelector("#pixel").src = `http://ads.test:${port}/pixel.png`; }, address.port);
+    assert.equal((await hit).failure().errorText, "net::ERR_BLOCKED_BY_CLIENT");
+  } finally {
+    holdImages = false;
+    for (const response of heldImages.splice(0)) sendImage(response);
+  }
+  await target.waitForLoadState("load");
 }
 
 try {
@@ -433,13 +465,13 @@ try {
     view = await panelView();
     assert.deepEqual([view.total, view.seeBlocked, view.breakdown, view.flat], [clicked, true, true, false], "a partial log is not live");
     // Same-site navigation keeps Chrome's grant from the click: the panel counts the new page by itself.
-    await site.goto(`${origin}/?again`);
+    await gotoWithLateBlock(site, `${origin}/?late`);
     view = await waitPanel((v) => v.total === "1 request blocked on this page", "same-site navigation counts");
     assert.ok(view.seeBlocked && view.breakdown, JSON.stringify(view));
     for (const until = Date.now() + 3000; await logTotal() !== 0 && Date.now() < until;) await delay(100);
     assert.equal(await logTotal(), 0, "negative control: the partial log of the new page saw nothing");
     // Another site: Chrome withholds counts until a click, which then counts it.
-    await site.goto(`http://othernews.test:${address.port}/`);
+    await gotoWithLateBlock(site, `http://othernews.test:${address.port}/?late`);
     view = await waitPanel((v) => v.site === "othernews.test" && v.total === "Click the shield to count", "other site");
     assert.match(view.note, /after you click the StanBlocksAds shield/);
     const other = (await browserSession.send("Target.getTargets", { filter: [{ type: "tab" }] })).targetInfos.find((t) => t.url === site.url());
@@ -577,7 +609,7 @@ try {
     assert.match(guard.error, /still loading/, "a panel that is not ready cannot toggle a site");
     assert.deepEqual(await setup.evaluate(async () => (await chrome.storage.local.get("settings")).settings.pausedSites), []);
     const site = await live.newPage();
-    await site.goto(origin);
+    await gotoWithLateBlock(site, `${origin}/?late`);
     await site.bringToFront();
     const tabOf = (url) => worker.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)?.id, url);
     const siteTab = await tabOf(site.url());
@@ -731,7 +763,7 @@ try {
       return (await chrome.storage.local.get("settings")).settings.subscriptions;
     }, { key: cacheKey, data: threatData });
     await saveFrom(setup, { subscriptions: [...subscriptions, { id: "threats",
-      url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/tif.mini.txt",
+      url: "https://hagezi-mirror.dnsbunker.org/adblock/tif.mini.txt",
       key: cacheKey, updated: Date.now(), network: threatData.network.length, cosmetic: 0, skipped: 0 }] });
     await waitPanel((v) => v.checkText === "", "settings changes invalidate earlier page checks");
     await panelEval('document.querySelector("#check-page").click()');

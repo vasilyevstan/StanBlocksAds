@@ -23,7 +23,7 @@ loaded unpacked. It does not use telemetry, remote code, or account sync.
 Use the extension only on devices and browsers where its installation is
 permitted. To update, run `npm run build` again and press **Reload** on the
 extension. The build needs an internet connection. `npm run package` creates
-`StanBlocksAds-1.5.5.zip` from the last public-list build. Extract it before
+`StanBlocksAds-1.5.6.zip` from the last public-list build. Extract it before
 loading on a second permitted computer. Keep the previous directory for
 rollback: replace the files in place and reload. Device settings stay local.
 The footer of the side panel and Settings shows the installed version and when
@@ -163,9 +163,12 @@ that copy was built (local time), so you can tell which copy is running.
   again adds a `site#@#selector` rule to My rules, named by the section's
   words; showing your own hide removes it. While picking, **Stop picking** ends
   it; with a selection open, **Cancel selection** clears it.
-  The optional HaGeZi TIF Mini list flags requests to listed domains. Until it
-  is turned on in Extra filters, the panel shows potential threats as **Not
-  checked**. A hit
+  The optional HaGeZi TIF Mini list flags requests to listed domains. It
+  downloads from the maintainer's official mirror, hagezi-mirror.dnsbunker.org
+  (hosted by DNSBunker.org), because his GitHub account is suspended. If you
+  had the list on before 1.5.6, choose **Update now** once to allow that host.
+  Until it is turned on in Extra filters, the panel shows potential threats as
+  **Not checked**. A hit
   is not proof of an infection, and no hits does not establish that a site
   is safe. This does not scan files or block top-level navigation.
 - **Protection** manages right-click, count displays and developer tools.

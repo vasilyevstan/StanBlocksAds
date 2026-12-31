@@ -1,6 +1,6 @@
 import { convertFilters, domain, type NetworkRule } from "../shared/filters.js";
 import { domainMatches, getSettings, pausedEntry, protection, saveSettings, type CustomCosmetic, type Preset, type Settings } from "../shared/settings.js";
-import { sources, subscriptionURL } from "../shared/sources.js";
+import { listURL, sources, subscriptionURL } from "../shared/sources.js";
 import { youtubeHosts } from "../shared/youtube.js";
 import { addLine, allowLine, blockingRule, blockLine, hostFromInput, insertLine, lineIndex, readRules, removeLine, type RuleItem } from "../shared/my-rules.js";
 import { describeHost, type Entities } from "../shared/entities.js";
@@ -982,7 +982,7 @@ const report = fetch("report.json").then((r): Promise<{
   generatedAt: string; lists: { id: string; title: string; networkBuilt: number; cosmeticsParsed: number }[];
 }> => r.json());
 async function grantLists(current: Settings, url?: string) {
-  const urls = url ? [url] : [...Object.keys(current.lists).map((id) => sources[id][1]), ...current.subscriptions.map((s) => s.url)];
+  const urls = url ? [url] : [...Object.keys(current.lists).map((id) => sources[id][1]), ...current.subscriptions.map(listURL)];
   const origins = [...new Set(urls.map((value) => `https://${new URL(value).hostname}/*`))];
   if (!await chrome.permissions.request({ origins })) throw new Error("List access was not granted.");
 }
