@@ -7,6 +7,7 @@ import { domainMatches } from "./settings.js";
 export type RuleItem =
   | { kind: "off"; site: string; line: string }
   | { kind: "off-page"; url: string; line: string }
+  | { kind: "hiding-off"; site: string; line: string }
   | { kind: "allow"; host: string; site?: string; line: string }
   | { kind: "block"; host: string; path?: string; site?: string; type?: string; line: string }
   | { kind: "hide"; site: string; selector: string; line: string }
@@ -16,6 +17,7 @@ export type RuleItem =
 const types = new Set(["script", "image", "stylesheet", "xmlhttprequest", "subdocument", "media", "font", "websocket", "ping", "other", "object"]);
 const host = String.raw`([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)`;
 const offRule = new RegExp(String.raw`^@@\|\|${host}(?:\^|\/\*\^?)\$document$`, "i");
+const hidingRule = new RegExp(String.raw`^@@\|\|${host}\^\$(?:elemhide|ehide)$`, "i");
 const pageRule = /^@@\|(https?:\/\/[^|]+)\|\$document(?:,match-case)?$/;
 const serverRule = new RegExp(String.raw`^(@@)?\|\|${host}(\^|\/[^$^*|]*)(?:\$(.+))?$`, "i");
 const addressRule = /^\|(https?:\/\/[^$^*|]+)\|?$/;
@@ -39,6 +41,8 @@ export function readRules(text: string): RuleItem[] {
     if (off) return { kind: "off", site: off[1].toLowerCase(), line };
     const page = line.match(pageRule);
     if (page) return { kind: "off-page", url: page[1], line };
+    const hiding = line.match(hidingRule);
+    if (hiding) return { kind: "hiding-off", site: hiding[1].toLowerCase(), line };
     const hide = line.match(hideRule);
     if (hide && domain.test(hide[1])) {
       return { kind: hide[2] === "##" ? "hide" : "show", site: hide[1].toLowerCase(), selector: hide[3].trim(), line };
@@ -121,6 +125,13 @@ export const blockLine = (server: string) => `||${server}^`;
 export const allowLine = (server: string, site?: string, top = false) =>
   site ? `@@||${server}^$${top ? "top" : "domain"}=${site}` : `@@||${server}^`;
 export const offLine = (site: string) => `@@||${site}^$document`;
+export const hidingOffLine = (site: string) => `@@||${site}^$elemhide`;
+
+// Your rule that turns list hiding off for this host, most specific site first (like a pause).
+export function hidingOffEntry(text: string, hostname: string): { site: string; line: string } | undefined {
+  return readRules(text).flatMap((item) => item.kind === "hiding-off" && domainMatches(hostname, item.site) ? [item] : [])
+    .sort((a, b) => b.site.length - a.site.length)[0];
+}
 
 // Which enabled rules already block every request to a server, for "already blocked" before adding a duplicate.
 export function blockingRule(rules: Pick<NetworkRule, "action" | "condition">[], server: string): Pick<NetworkRule, "action" | "condition"> | undefined {

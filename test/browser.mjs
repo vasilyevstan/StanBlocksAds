@@ -85,6 +85,7 @@ async function panelTools(profileDir, extId) {
     flat: !document.querySelector("#sources-box").hidden, note: document.querySelector("#count-note").textContent,
     switchLabel: document.querySelector("#switch-label").textContent,
     checked: document.querySelector("#site-switch").getAttribute("aria-checked"),
+    hiding: document.querySelector("#hiding-switch").checked, hidingShown: !document.querySelector("#site-options").hidden,
     refresh: Boolean(document.querySelector("#refresh-count")), keep: globalThis.__keep ?? null,
     status: document.querySelector("#status").textContent,
     seeBlocked: !document.querySelector("#see-blocked-box").hidden, reload: Boolean(document.querySelector("#reload-box:not([hidden])")),
@@ -905,6 +906,34 @@ try {
     await waitPanel((v) => v.checked === "false", "panel follows an undo in Settings");
     await afterLoad(site, () => panelEval(`document.querySelector("#site-switch").click(), true`));
     await waitPanel((v) => v.checked === "true", "on again");
+
+    // Hiding off, blocking on: list hides stop on this site only; its requests stay blocked and your own hides stay.
+    const customFilters = () => setup.evaluate(async () => (await chrome.storage.local.get("settings")).settings.customFilters);
+    const saveOwnHides = (hides) => setup.evaluate(async (customCosmetic) => {
+      const { settings } = await chrome.runtime.sendMessage({ type: "GET_STATE" });
+      const response = await chrome.runtime.sendMessage({ type: "SAVE_SETTINGS", settings: { ...settings, customCosmetic } });
+      if (!response?.ok) throw new Error(response?.error);
+    }, hides);
+    const display = (target, selector) => target.locator(selector).evaluate((node) => getComputedStyle(node).display);
+    await saveOwnHides([{ hostname: "othernews.test", selector: ".sba-e2e-target" }]);
+    await afterLoad(site, () => site.reload());
+    await site.waitForFunction(() => getComputedStyle(document.querySelector(".sba-e2e-target")).display === "none" &&
+      getComputedStyle(document.querySelector(".ad-slot")).display === "none");
+    await waitPanel((v) => v.hidingShown && v.hiding, "hiding switch shown and on");
+    await afterLoad(site, () => panelEval(`document.querySelector("#hiding-switch").click(), true`));
+    await site.waitForFunction(() => getComputedStyle(document.querySelector(".ad-slot")).display !== "none");
+    assert.equal(await display(site, ".sba-e2e-target"), "none", "your own hide stays with list hiding off");
+    assert.equal(await loaded(site), false, "requests stay blocked with list hiding off");
+    assert.match(await customFilters(), /\n@@\|\|othernews\.test\^\$elemhide$/);
+    await setup.waitForFunction(() => document.querySelector("#off-sites").textContent.includes("othernews.test · Hiding off, blocking on"));
+    await afterLoad(other, () => other.reload());
+    await other.waitForFunction(() => getComputedStyle(document.querySelector(".ad-slot")).display === "none");
+    await waitPanel((v) => v.hidingShown && !v.hiding, "panel shows list hiding off");
+    await afterLoad(site, () => panelEval(`document.querySelector("#hiding-switch").click(), true`));
+    await site.waitForFunction(() => getComputedStyle(document.querySelector(".ad-slot")).display === "none");
+    assert.doesNotMatch(await customFilters(), /elemhide/);
+    await saveOwnHides([]);
+    await afterLoad(site, () => site.reload());
 
     // Hidden on this page: a list's hide can be peeked at, shown again and hidden again without a reload.
     const slot = () => site.locator(".ad-slot").evaluate((node) => getComputedStyle(node).display);

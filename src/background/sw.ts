@@ -1,10 +1,10 @@
 import { domainMatches, getSettings, pausedEntry, siteExcluded, type Settings } from "../shared/settings.js";
 import { youtubeHosts } from "../shared/youtube.js";
-import { convertFilters, cosmeticsForHost, indexCosmetics, networkPath, networkPathHelp, type CosmeticRule, type NetworkRule } from "../shared/filters.js";
+import { convertFilters, cosmeticsForHost, hidingOff, indexCosmetics, networkPath, networkPathHelp, type CosmeticRule, type NetworkRule } from "../shared/filters.js";
 import { core, pruneLists, readLists, updateSubscriptions } from "./subscriptions.js";
 import { blockedHosts, completeLog, numberRules, recordBlock, type BlockLog } from "../shared/stats.js";
 import { toolbarTitle } from "../shared/toolbar.js";
-import { readRules } from "../shared/my-rules.js";
+import { addLine, hidingOffEntry, hidingOffLine, readRules, removeLine } from "../shared/my-rules.js";
 import { paramsRule, pingRule } from "../shared/protections.js";
 
 const RULESET_IDS = chrome.runtime.getManifest().declarative_net_request?.rule_resources
@@ -30,18 +30,20 @@ const loadIndex = (path: string) => fetch(chrome.runtime.getURL(path)).then((res
 // Keep local ad-slot rules when a downloaded list replaces bundled EasyList.
 const adSlots: CosmeticRule[] = ["adsbygoogle", "advertisement", "ad-container", "ad-banner", "adbox", "advertising"]
   .map((name) => ({ selector: `aside.${name}`, include: [], exclude: [] }));
-let shownCache: { text: string; rules: { site: string; selector: string }[] } | undefined;
-function shownSections(text: string) {
+let shownCache: { text: string; rules: { site: string; selector: string }[]; off: CosmeticRule[] } | undefined;
+// The user's own rule text, read once per change: sections shown again, and sites where list hiding is off.
+function personalRules(text: string) {
   if (shownCache?.text !== text) {
-    shownCache = { text, rules: readRules(text).flatMap((item) => item.kind === "show" ? [{ site: item.site, selector: item.selector }] : []) };
+    shownCache = { text, rules: readRules(text).flatMap((item) => item.kind === "show" ? [{ site: item.site, selector: item.selector }] : []),
+      off: convertFilters(text).cosmetic.filter((rule) => rule.off) };
   }
-  return shownCache.rules;
+  return shownCache;
 }
 async function pageRules(url: URL, tokens: string[], initial: boolean) {
   const host = url.hostname;
   const settings = await getSettings();
   if (!settings.features.cosmetic || siteExcluded(settings, url)) {
-    return { selectors: [], cookies: [], mine: [] };
+    return { selectors: [], cookies: [], mine: [], generic: false };
   }
   cosmeticIndex ??= loadIndex("rules/cosmetics.json");
   // Lists without hiding rules (such as the threat list) are never read here.
@@ -50,36 +52,43 @@ async function pageRules(url: URL, tokens: string[], initial: boolean) {
   const notices = settings.controls.distractions && !replaced.has("notifications");
   if (notices) noticeIndex ??= loadIndex("rules/notifications-cosmetics.json");
   const [index, extra, notice] = await Promise.all([cosmeticIndex, extraIndex, notices ? noticeIndex : undefined]);
+  // A list downloaded before 1.6.0 has no hiding exceptions, so the bundled ones stay.
   const lookup = (key: string) => [
-    ...(index[key] ?? []).filter((r) => !r.list || !replaced.has(r.list)),
+    ...(index[key] ?? []).filter((r) => r.off || !r.list || !replaced.has(r.list)),
     ...(extra[key] ?? []),
     ...(notice?.[key] ?? []),
   ];
   const labels = host.split(".");
+  const personal = personalRules(settings.customFilters);
   const scoped = ["*", ...labels.map((_, i) => `@${labels.slice(i).join(".")}`)]
-    .flatMap(lookup).filter((r) => initial || r.exception);
-  const rules = [...scoped, ...tokens.flatMap(lookup)]
-    .filter((r) => !r.list || settings.lists[r.list]);
-  if (initial && settings.lists.ads) rules.push(...adSlots);
+    .flatMap(lookup).filter((r) => (initial || r.exception) && (!r.list || settings.lists[r.list]));
+  const off = hidingOff([...scoped, ...personal.off], host);
+  let rules = [...scoped, ...(off ? [] : tokens.flatMap(lookup))].filter((r) => !r.list || settings.lists[r.list]);
+  if (initial && settings.lists.ads && !off) rules.push(...adSlots);
+  // $generichide keeps site rules (and exceptions); $elemhide turns off all list hiding. Your own hides stay.
+  if (off) rules = off === "all" ? [] : rules.filter((r) => r.include.length || r.exception);
   const selectors = cosmeticsForHost(rules, host);
   const cookieSet = new Set(cosmeticsForHost(rules.filter((r) => r.list === "cookies"), host));
   const mine = initial ? [...settings.customCosmetic, ...settings.importedCosmetic]
     .filter((r) => domainMatches(host, r.hostname)).map((r) => r.selector) : [];
   selectors.push(...mine);
-  if (initial && settings.lists.ads && domainMatches(host, "postimees.ee")) {
-    selectors.push(".dfp-ad.dfp-ad--super-sitehat", ".aside--ad");
+  if (off !== "all") {
+    if (initial && settings.lists.ads && domainMatches(host, "postimees.ee")) {
+      selectors.push(".dfp-ad.dfp-ad--super-sitehat", ".aside--ad");
+    }
+    if (initial && settings.lists.ads && domainMatches(host, "cnn.com")) selectors.push(".ad-slot-rail_right");
+    if (initial && settings.controls.summaries && /^(www\.)?google\.(com|ee|de|fr|co\.uk)$/.test(host)) {
+      selectors.push('#search [data-attrid="ai_overview"]', "#search .hdzaWe");
+    }
   }
-  if (initial && settings.lists.ads && domainMatches(host, "cnn.com")) selectors.push(".ad-slot-rail_right");
-  if (initial && settings.controls.summaries && /^(www\.)?google\.(com|ee|de|fr|co\.uk)$/.test(host)) {
-    selectors.push('#search [data-attrid="ai_overview"]', "#search .hdzaWe");
-  }
-  if (initial && settings.controls.distractions) {
+  if (initial && settings.controls.distractions && !off) {
     selectors.push(".newsletter-popup", ".floating-video-ad", ".survey-popup", ".push-notification-prompt");
   }
   // A section the user showed again (their site#@#selector rule) stays visible there, whichever rule hid it.
-  const shown = new Set(shownSections(settings.customFilters).filter((r) => domainMatches(host, r.site)).map((r) => r.selector));
+  const shown = new Set(personal.rules.filter((r) => domainMatches(host, r.site)).map((r) => r.selector));
   const visible = (s: string) => !shown.has(s);
-  return { selectors: [...new Set(selectors)].filter(visible), cookies: selectors.filter((s) => cookieSet.has(s) && visible(s)), mine };
+  // Without rules for every site, new class names and ids on the page can't add anything: the page stops sending them.
+  return { selectors: [...new Set(selectors)].filter(visible), cookies: selectors.filter((s) => cookieSet.has(s) && visible(s)), mine, generic: !off };
 }
 
 // Saved rules and their one-tab test must win and lose against list rules in the same way.
@@ -448,6 +457,24 @@ async function toggleSite(tabId: number, expectedUrl?: string): Promise<boolean>
   return paused;
 }
 
+// Turns list hiding off (or back on) for the tab's site with a rule in My rules; network blocking stays.
+// Turning it on removes the rule that covers the page, which may name a parent domain.
+async function toggleHiding(tabId: number, expectedUrl?: string): Promise<boolean> {
+  if (!Number.isInteger(tabId) || tabId < 0) throw new Error("This page is still loading. Try again in a moment.");
+  const tab = await chrome.tabs.get(tabId);
+  if (!tab.url || !/^https?:/.test(tab.url)) throw new Error("Open a regular web page first.");
+  const hostname = new URL(tab.url).hostname;
+  if (expectedUrl && new URL(expectedUrl).hostname !== hostname) throw new Error("The tab changed sites. Try again.");
+  let hiding = false;
+  await scheduleApplyLists(async (current) => {
+    const entry = hidingOffEntry(current.customFilters, hostname);
+    hiding = Boolean(entry);
+    return { ...current, customFilters: entry ? removeLine(current.customFilters, entry.line)
+      : addLine(current.customFilters, hidingOffLine(hostname)) };
+  });
+  return hiding;
+}
+
 // Every open tab of a paused or resumed site shows the new state in its tooltip.
 async function refreshTitles(site: string) {
   for (const tab of await chrome.tabs.query({ url: ["http://*/*", "https://*/*"] })) {
@@ -655,6 +682,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (message.type === "TOGGLE_SITE") {
     void toggleSite(message.tabId, message.url).then((paused) => sendResponse({ paused }))
+      .catch((error: unknown) => sendResponse({ error: errorText(error) }));
+    return true;
+  }
+  if (message.type === "TOGGLE_HIDING") {
+    void toggleHiding(message.tabId, message.url).then((hiding) => sendResponse({ hiding }))
       .catch((error: unknown) => sendResponse({ error: errorText(error) }));
     return true;
   }

@@ -6,6 +6,8 @@ export interface CosmeticRule {
   exclude: string[];
   exception?: boolean;
   list?: "ads" | "trackers" | "cookies";
+  /** From `$generichide` (list rules for every site) or `$elemhide` (all list hiding) on the included sites. */
+  off?: "generic" | "all";
 }
 
 export interface Conversion {
@@ -38,6 +40,24 @@ function validSelector(selector: string): boolean {
   } catch {
     return false;
   }
+}
+
+// `@@||site^$generichide` / `$elemhide` (uBO: ghide / ehide), or `@@$generichide,domain=a|b`. Forms scoped
+// to a path stay unsupported.
+function hidingException(line: string): CosmeticRule | undefined {
+  const match = line.match(/^@@(?:\|\|([a-z0-9.-]+)\^)?\$([^$]+)$/i);
+  if (!match) return undefined;
+  const options = match[2].toLowerCase().split(",").map((option) => option.trim());
+  const kinds = options.filter((option) => /^(?:generichide|ghide|elemhide|ehide)$/.test(option));
+  const scopes = options.filter((option) => option.startsWith("domain="));
+  if (kinds.length !== 1 || kinds.length + scopes.length !== options.length || scopes.length > 1 ||
+      Boolean(match[1]) === Boolean(scopes.length)) return undefined;
+  const hosts = match[1] ? [match[1].toLowerCase()] : scopes[0].slice(7).split("|");
+  if (hosts.some((host) => !domain.test(host.replace(/^~/, "")))) return undefined;
+  const include = hosts.filter((host) => !host.startsWith("~"));
+  if (!include.length) return undefined;
+  return { selector: "", include, exclude: hosts.filter((host) => host.startsWith("~")).map((host) => host.slice(1)),
+    exception: true, off: /^(?:elemhide|ehide)$/.test(kinds[0]) ? "all" : "generic" };
 }
 
 export function convertFilters(text: string, startId = 1): Conversion {
@@ -74,6 +94,11 @@ export function convertFilters(text: string, startId = 1): Conversion {
       continue;
     }
 
+    const off = hidingException(line);
+    if (off) {
+      result.cosmetic.push(off);
+      continue;
+    }
     if (line.startsWith("#") || /#(?:\?#|\$#|%#|\^|@)/.test(line)) {
       skip(result, "unsupported_cosmetic");
       result.lineErrors.push({ line: raw, reason: "unsupported_cosmetic" });
@@ -245,12 +270,18 @@ export function packNetworkRules(rules: NetworkRule[]): NetworkRule[] {
   return packed.map((rule, index) => ({ ...rule, id: index + 1 }));
 }
 
+const appliesTo = (rule: CosmeticRule, hostname: string) =>
+  (!rule.include.length || rule.include.some((domain) => hostname === domain || hostname.endsWith(`.${domain}`))) &&
+  !rule.exclude.some((domain) => hostname === domain || hostname.endsWith(`.${domain}`));
+
+// Whether `$elemhide` turns all list hiding off on this page, or `$generichide` only the rules for every site.
+export function hidingOff(rules: CosmeticRule[], hostname: string): CosmeticRule["off"] {
+  const applicable = rules.filter((rule) => rule.off && appliesTo(rule, hostname));
+  return applicable.some((rule) => rule.off === "all") ? "all" : applicable.length ? "generic" : undefined;
+}
+
 export function cosmeticsForHost(rules: CosmeticRule[], hostname: string): string[] {
-  const applies = (rule: CosmeticRule) =>
-    (!rule.include.length || rule.include.some((domain) =>
-      hostname === domain || hostname.endsWith(`.${domain}`))) &&
-    !rule.exclude.some((domain) => hostname === domain || hostname.endsWith(`.${domain}`));
-  const applicable = rules.filter(applies);
+  const applicable = rules.filter((rule) => !rule.off && appliesTo(rule, hostname));
   const exceptions = new Set(applicable.filter((rule) => rule.exception).map((rule) => rule.selector));
   return [...new Set(applicable.filter((rule) => !rule.exception && !exceptions.has(rule.selector))
     .map((rule) => rule.selector))];

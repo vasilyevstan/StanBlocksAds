@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS, getSettings, pausedEntry, protection, siteExcluded } from "../../src/shared/settings.js";
 import { blockedHosts, completeLog, recordBlock, type BlockLog } from "../../src/shared/stats.js";
 import { blockedWhat, compactTrackerDb, describeHost, groupByService } from "../../src/shared/entities.js";
-import { addLine, blockingRule, hideSources, hostFromInput, insertLine, readRules, removeLine } from "../../src/shared/my-rules.js";
+import { addLine, blockingRule, hideSources, hidingOffEntry, hostFromInput, insertLine, readRules, removeLine } from "../../src/shared/my-rules.js";
 import { convertFilters } from "../../src/shared/filters.js";
 import { toolbarTitle } from "../../src/shared/toolbar.js";
 import { youtubeEnabled } from "../../src/shared/youtube.js";
@@ -261,6 +261,8 @@ describe("my rules in plain words", () => {
     "",
     "||x.test^$third-party",
     "@@||y.test^$domain=a.test|b.test",
+    "@@||Shop.test^$elemhide",
+    "@@||news.test^$generichide",
   ].join("\n");
 
   it("lists each rule the way a person would describe it, and leaves the rest as other rules", () => {
@@ -277,7 +279,12 @@ describe("my rules in plain words", () => {
       { kind: "show", site: "news.test", selector: ".sponsor" },
       { kind: "other" },
       { kind: "other" },
+      { kind: "hiding-off", site: "shop.test" },
+      { kind: "other" },
     ]);
+    expect(hidingOffEntry(`${text}\n@@||www.shop.test^$ehide`, "a.www.shop.test")?.site).toBe("www.shop.test");
+    expect(hidingOffEntry(text, "a.shop.test")?.line).toBe("@@||Shop.test^$elemhide");
+    expect(hidingOffEntry(text, "fakeshop.test")).toBeUndefined();
   });
 
   it("removes one exact line and keeps notes, blanks and duplicates of other lines", () => {

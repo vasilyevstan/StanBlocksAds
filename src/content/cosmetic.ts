@@ -92,7 +92,10 @@ async function start() {
   const pending = new Set<string>();
   let checkScroll = settings.lists.cookies;
   let scheduled = false;
+  // Off when hiding rules for every site don't apply here ($generichide or $elemhide).
+  let generic = true;
   function collect(node: Element) {
+    if (!generic) return;
     if (node.id && !seen.has(`#${node.id}`)) pending.add(`#${node.id}`);
     for (const name of node.classList) if (!seen.has(`.${name}`)) pending.add(`.${name}`);
   }
@@ -106,9 +109,14 @@ async function start() {
     pending.clear();
     if (initial || tokens.length) {
       tokens.forEach((token) => seen.add(token));
-      const result: { error?: string; selectors: string[]; cookies: string[]; mine?: string[] } =
+      const result: { error?: string; selectors: string[]; cookies: string[]; mine?: string[]; generic?: boolean } =
         await chrome.runtime.sendMessage({ type: "PAGE_RULES", tokens, initial });
       if (result.error) throw new Error(result.error);
+      if (result.generic === false && generic) {
+        generic = false;
+        pending.clear();
+        if (!checkScroll) observer.disconnect();
+      }
       result.cookies.forEach((s) => hides.cookies.add(s));
       result.mine?.forEach((s) => hides.mine.add(s));
       // A rule that matches the root or body would blank the whole page; skip it.
@@ -133,7 +141,11 @@ async function start() {
   });
   scan(document.documentElement);
   observe();
-  if (checkScroll) setTimeout(() => { checkScroll = false; observe(); }, 10_000);
+  if (checkScroll) setTimeout(() => {
+    checkScroll = false;
+    if (generic) observe();
+    else observer.disconnect();
+  }, 10_000);
   await flush(true);
 }
 

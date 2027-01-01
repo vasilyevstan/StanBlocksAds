@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { convertFilters, cosmeticsForHost, indexCosmetics, networkPath, packNetworkRules } from "../../src/shared/filters.js";
+import { convertFilters, cosmeticsForHost, hidingOff, indexCosmetics, networkPath, packNetworkRules } from "../../src/shared/filters.js";
 import { compileList, updateSubscriptions } from "../../src/background/subscriptions.js";
 import { sources, subscriptionURL } from "../../src/shared/sources.js";
 import { DEFAULT_SETTINGS, type Subscription } from "../../src/shared/settings.js";
@@ -279,6 +279,34 @@ describe("filter conversion", () => {
     const result = convertFilters("##.ad { display:none }\n##div:has-text(ad)");
     expect(result.cosmetic).toHaveLength(0);
     expect(result.skipped.unsupported_cosmetic).toBe(2);
+  });
+
+  it("turns $generichide and $elemhide site exceptions into hiding switches, whichever order they come in", () => {
+    const lines = [
+      "##.ad",
+      "news.test##.promo",
+      "@@||news.test^$generichide",
+      "@@||shop.test^$ghide",
+      "@@||shop.test^$elemhide",
+      "@@$generichide,domain=a.test|b.test|~c.a.test",
+    ];
+    for (const text of [lines.join("\n"), [...lines].reverse().join("\n")]) {
+      const result = convertFilters(text);
+      expect(result.lineErrors).toEqual([]);
+      expect(hidingOff(result.cosmetic, "www.news.test")).toBe("generic");
+      expect(hidingOff(result.cosmetic, "shop.test")).toBe("all");
+      expect(hidingOff(result.cosmetic, "b.test")).toBe("generic");
+      expect(hidingOff(result.cosmetic, "x.c.a.test")).toBeUndefined();
+      expect(hidingOff(result.cosmetic, "fakenews.test")).toBeUndefined();
+      expect(cosmeticsForHost(result.cosmetic, "news.test").sort()).toEqual([".ad", ".promo"]);
+      const index = indexCosmetics(result.cosmetic);
+      expect(hidingOff(index["@news.test"], "news.test")).toBe("generic");
+      expect(hidingOff(index["@a.test"], "x.c.a.test")).toBeUndefined();
+    }
+    for (const text of ["@@||x.test/path^$generichide", "@@||x.test^$generichide,third-party", "@@||x.test^$generichide,elemhide",
+      "@@$generichide", "@@$elemhide,domain=~x.test", "@@||x.test^$generichide,domain=y.test"]) {
+      expect(convertFilters(text).cosmetic, text).toEqual([]);
+    }
   });
 });
 

@@ -2,7 +2,7 @@ import { convertFilters, networkPath, networkPathHelp } from "../shared/filters.
 import { domainMatches, getSettings, pausedEntry, saveSettings, siteExcluded, type Settings } from "../shared/settings.js";
 import { countBlocks, sortBlocks, type BlockedHost, type BlockedSource, type Group, type HiddenSection, type ListInfo, type SortedBlocks } from "../shared/stats.js";
 import { blockedWhat, categoryPhrases, describeHost, groupByService, oftenNeeded, type Entities, type HostInfo } from "../shared/entities.js";
-import { addLine, hideSources, insertLine, lineIndex, readRules, removeLine, type RuleItem } from "../shared/my-rules.js";
+import { addLine, hideSources, hidingOffEntry, insertLine, lineIndex, readRules, removeLine, type RuleItem } from "../shared/my-rules.js";
 import { toolbarTitle } from "../shared/toolbar.js";
 import { tabChange } from "./tab-change.js";
 import { validUserSelector } from "./selectors.js";
@@ -129,6 +129,14 @@ function applyState(settings: Settings): void {
   }
   $("pick").toggleAttribute("disabled", paused);
   $("stop-pick").toggleAttribute("disabled", paused);
+  // List hiding can be off here while blocking stays on; your own hides still apply.
+  const hidingEntry = hidingOffEntry(settings.customFilters, hostname);
+  $("site-options").hidden = paused || !settings.features.cosmetic;
+  const hiding = $<HTMLInputElement>("hiding-switch");
+  hiding.checked = !hidingEntry;
+  hiding.disabled = false;
+  $("hiding-label").textContent = hidingEntry && hidingEntry.site !== hostname
+    ? `Hide sections from filter lists (off on ${hidingEntry.site})` : "Hide sections from filter lists";
   // While paused there is nothing to hide or block here; the switch explains the state.
   $("hide").hidden = paused;
   $("network").hidden = paused;
@@ -150,6 +158,20 @@ $("site-switch").addEventListener("click", async () => {
   const response = await chrome.runtime.sendMessage({ type: "TOGGLE_SITE", tabId, url: page!.href });
   if (response?.error) {
     $("site-switch").removeAttribute("disabled");
+    return showStatus(response.error, true);
+  }
+  await chrome.tabs.reload(tabId);
+  location.reload();
+});
+
+$("hiding-switch").addEventListener("change", async () => {
+  if (!ready()) return;
+  const input = $<HTMLInputElement>("hiding-switch");
+  input.disabled = true;
+  const response = await chrome.runtime.sendMessage({ type: "TOGGLE_HIDING", tabId, url: page!.href });
+  if (response?.error) {
+    input.checked = !input.checked;
+    input.disabled = false;
     return showStatus(response.error, true);
   }
   await chrome.tabs.reload(tabId);

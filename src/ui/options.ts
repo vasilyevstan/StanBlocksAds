@@ -399,6 +399,10 @@ function renderMyRules() {
       label: item.kind === "off" ? item.site : item.url, action: "Turn blocking back on",
       run: () => removeRow(item.line, `Blocking is on again for ${item.kind === "off" ? item.site : item.url}. Reload its open pages to see it.`),
     })] : []),
+    ...items.flatMap((item) => item.kind === "hiding-off" ? [lineRow(item, {
+      parts: [[item.site], " · Hiding off, blocking on"], label: item.site, action: "Turn hiding back on",
+      run: () => removeRow(item.line, `Filter lists hide sections on ${item.site} again. Reload its open pages to see it.`),
+    })] : []),
   ], "Blocking is on everywhere. To turn it off for one site, open it, click the shield and use the switch.");
 
   renderList("allowed", items.flatMap((item) => item.kind === "allow" ? [lineRow(item, {
