@@ -1190,6 +1190,13 @@ try {
   await saveOptions();
   await extensionPage.waitForFunction(async () => (await chrome.declarativeNetRequest.getEnabledRulesets()).includes("notifications"));
   assert.match((await noticeList()).row, /^Fanboy’s NotificationsOn · /);
+  // Sources and rule counts: the rule space in use, as Chrome counts it, against Chrome's own limits.
+  await extensionPage.waitForFunction(async () => {
+    const rules = await chrome.declarativeNetRequest.getDynamicRules();
+    const regex = rules.filter((rule) => rule.condition.regexFilter).length;
+    return document.querySelector("#rule-space").textContent === `Chrome rule space: ${rules.length.toLocaleString()} of 30,000 added rules, ` +
+      `${regex.toLocaleString()} of 1,000 pattern rules.`;
+  });
   await notices.close();
   await page.goto(origin);
   await extensionPage.waitForFunction(async () => {

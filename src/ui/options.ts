@@ -1,5 +1,5 @@
 import { convertFilters, domain, type NetworkRule } from "../shared/filters.js";
-import { domainMatches, getSettings, pausedEntry, pauseTime, protection, saveSettings, type CustomCosmetic, type Preset, type Settings } from "../shared/settings.js";
+import { domainMatches, getSettings, pausedEntry, pauseTime, protection, ruleLimits, saveSettings, type CustomCosmetic, type Preset, type Settings } from "../shared/settings.js";
 import { listURL, sources, subscriptionURL } from "../shared/sources.js";
 import { youtubeHosts } from "../shared/youtube.js";
 import { addLine, allowLine, blockingRule, blockLine, hostFromInput, insertLine, lineIndex, readRules, removeLine, type RuleItem } from "../shared/my-rules.js";
@@ -1046,8 +1046,23 @@ async function renderLists() {
   }
   for (const s of settings.subscriptions) row(s.id, s.url, s.network, s.cosmetic, s.updated, true, s.skipped);
   $("totals").textContent = `${total.toLocaleString()} network rules in active lists. These include exceptions, not just blocks.`;
+  await showRuleSpace();
   summary();
 }
+// What this extension adds to Chrome's rule space, as last applied; hidden until the worker has applied once.
+async function showRuleSpace() {
+  const stored: { ruleSpace?: { dynamic: number; regex: number } } = await chrome.storage.session.get("ruleSpace").catch(() => ({}));
+  const { ruleSpace } = stored;
+  const space = $("rule-space");
+  space.hidden = !ruleSpace;
+  if (!ruleSpace) return;
+  const limits = ruleLimits();
+  space.textContent = `Chrome rule space: ${Number(ruleSpace.dynamic).toLocaleString()} of ${limits.dynamic.toLocaleString()} added rules, ` +
+    `${Number(ruleSpace.regex).toLocaleString()} of ${limits.regex.toLocaleString()} pattern rules.`;
+}
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "session" && changes.ruleSpace) void showRuleSpace();
+});
 async function changeList(action: string, id = "", input?: string) {
   const buttons = document.querySelectorAll<HTMLButtonElement>("#lists button");
   buttons.forEach((b) => b.disabled = true);

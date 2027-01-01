@@ -1,4 +1,4 @@
-import { domainMatches, getSettings, pauseDeadlines, pausedEntry, siteExcluded, type Settings } from "../shared/settings.js";
+import { domainMatches, getSettings, pauseDeadlines, pausedEntry, ruleLimits, siteExcluded, type Settings } from "../shared/settings.js";
 import { youtubeHosts } from "../shared/youtube.js";
 import { convertFilters, cosmeticsForHost, hidingOff, indexCosmetics, networkPath, networkPathHelp, type CosmeticRule, type NetworkRule } from "../shared/filters.js";
 import { core, pruneLists, readLists, updateSubscriptions, type ListFailure } from "./subscriptions.js";
@@ -137,12 +137,16 @@ async function applyLists(settings: Settings): Promise<void> {
         condition: { requestDomains: settings.pausedSites, resourceTypes: ["main_frame"] } });
     }
   }
-  if (addRules.length > 30000 || addRules.filter((r) => r.condition.regexFilter).length > 1000) {
-    throw new Error("Chrome capacity exceeded (30,000 dynamic rules or 1,000 regex rules). Remove a list first.");
+  const regex = addRules.filter((r) => r.condition.regexFilter).length;
+  const limits = ruleLimits();
+  if (addRules.length > limits.dynamic || regex > limits.regex) {
+    throw new Error(`Chrome capacity exceeded (${limits.dynamic.toLocaleString("en")} dynamic rules or ${limits.regex.toLocaleString("en")} regex rules). Remove a list first.`);
   }
   await chrome.declarativeNetRequest.updateDynamicRules({
     removeRuleIds: (await chrome.declarativeNetRequest.getDynamicRules()).map((r) => r.id), addRules,
   });
+  // For Settings: the rule space in use, without reading every rule back.
+  await chrome.storage.session.set({ ruleSpace: { dynamic: addRules.length, regex } }).catch(() => undefined);
   const enabled = await setRulesets(enableRulesetIds);
   if (enableRulesetIds.some((id) => !enabled.includes(id))) throw new Error("Not enough static rule capacity.");
   await syncCosmetics(settings);

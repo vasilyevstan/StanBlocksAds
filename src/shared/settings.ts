@@ -120,6 +120,12 @@ export function domainMatches(host: string, site: string) {
   return host === site || host.endsWith(`.${site}`);
 }
 
+// Chrome's limits for rules added at run time (before Chrome 121, one limit of 5,000).
+export function ruleLimits() {
+  const api = chrome.declarativeNetRequest as Partial<Record<"MAX_NUMBER_OF_DYNAMIC_RULES" | "MAX_NUMBER_OF_REGEX_RULES", number>>;
+  return { dynamic: api.MAX_NUMBER_OF_DYNAMIC_RULES ?? 5000, regex: api.MAX_NUMBER_OF_REGEX_RULES ?? 1000 };
+}
+
 export function siteExcluded(settings: Settings, url: URL): boolean {
   const matches = (site: string) => domainMatches(url.hostname, site);
   if (settings.pausedSites.some(matches) || (settings.onlySites.length && !settings.onlySites.some(matches))) return true;
