@@ -76,7 +76,12 @@ export async function readLists(settings: Settings, keep: (list: Subscription) =
   }));
 }
 
-export async function updateSubscriptions(settings: Settings, operation: "refresh" | "add" | "remove", id: string, input?: string) {
+export type ListFailure = { id: string; message: string };
+
+// Refresh downloads 3 lists at a time; a list that fails keeps its last downloaded copy (if still stored)
+// while the others update. Only when every list fails does the refresh fail.
+export async function updateSubscriptions(settings: Settings, operation: "refresh" | "add" | "remove", id: string, input?: string,
+  failures: ListFailure[] = []) {
   let lists = settings.subscriptions;
   if (operation === "remove") {
     lists = lists.filter((s) => s.id !== id);
@@ -90,11 +95,27 @@ export async function updateSubscriptions(settings: Settings, operation: "refres
     const targets = new Map(lists.map((s) => [s.id, listURL(s)]));
     for (const [key, on] of Object.entries(settings.lists)) if (on) targets.set(key, sources[key][1]);
     if (!targets.size) throw new Error("Enable a list first.");
-    lists = [];
-    for (const [key, url] of targets) {
-      try { lists.push(await download(key, url)); }
-      catch (error) { throw new Error(`${sources[key]?.[0] ?? "Custom list"}: ${error instanceof Error ? error.message : String(error)}`); }
-    }
+    const previous = new Map(lists.map((s) => [s.id, s]));
+    const queue = [...targets];
+    const results: (Subscription | undefined)[] = [];
+    const failed: ListFailure[] = [];
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(3, queue.length) }, async () => {
+      while (next < queue.length) {
+        const at = next++;
+        const [key, url] = queue[at];
+        try { results[at] = await download(key, url); }
+        catch (error) {
+          failed.push({ id: key, message: `${sources[key]?.[0] ?? `Custom list (${url})`}: ${error instanceof Error ? error.message : String(error)}` });
+          const old = previous.get(key);
+          try { if (old && await (await caches.open(cacheName)).match(old.key)) results[at] = old; }
+          catch { /* No stored copy to keep. */ }
+        }
+      }
+    }));
+    failures.push(...failed);
+    if (failed.length === targets.size) throw new Error(failed.map((failure) => failure.message).join(" "));
+    lists = results.filter((list): list is Subscription => Boolean(list));
   }
   return { ...settings, subscriptions: lists };
 }

@@ -341,4 +341,32 @@ describe("list refresh", () => {
     await expect(updateSubscriptions(withLists(saved("threats", retired)), "refresh", ""))
       .rejects.toThrow("Potential threats · HaGeZi TIF Mini: Failed to fetch");
   });
+
+  it("updates 3 lists at a time, keeps a failed list's stored copy and fails only when every list fails", async () => {
+    let active = 0;
+    let most = 0;
+    const down = new Set([sources.threats[1], custom]);
+    vi.stubGlobal("fetch", async (url: string) => {
+      most = Math.max(most, ++active);
+      await new Promise((done) => setTimeout(done, 5));
+      active--;
+      if (down.has(url)) throw new TypeError("Failed to fetch");
+      return new Response("[Adblock Plus]\n||malware.test^\n");
+    });
+    vi.stubGlobal("chrome", { permissions: { contains: async () => true } });
+    vi.stubGlobal("caches", { open: async () => ({ put: async () => undefined,
+      match: async (key: string) => key === "https://filters.invalid/threats" ? new Response("{}") : undefined }) });
+    const lists = withLists(saved("threats", sources.threats[1]), saved("custom-list", custom),
+      ...["ru", "de", "fr", "es"].map((id) => saved(id, sources[id][1])));
+    const failures: { id: string; message: string }[] = [];
+    const result = await updateSubscriptions(lists, "refresh", "", undefined, failures);
+    expect(most).toBe(3);
+    expect(result.subscriptions.map((list) => [list.id, list.updated > 0])).toEqual([
+      ["threats", false], ["ru", true], ["de", true], ["fr", true], ["es", true]]);
+    expect(failures.sort((a, b) => a.id.localeCompare(b.id))).toEqual([
+      { id: "custom-list", message: `Custom list (${custom}): Failed to fetch` },
+      { id: "threats", message: "Potential threats · HaGeZi TIF Mini: Failed to fetch" }]);
+    for (const id of ["ru", "de", "fr", "es"]) down.add(sources[id][1]);
+    await expect(updateSubscriptions(lists, "refresh", "")).rejects.toThrow(/HaGeZi TIF Mini: Failed to fetch.*Custom list/);
+  });
 });

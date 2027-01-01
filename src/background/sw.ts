@@ -1,7 +1,7 @@
 import { domainMatches, getSettings, pausedEntry, siteExcluded, type Settings } from "../shared/settings.js";
 import { youtubeHosts } from "../shared/youtube.js";
 import { convertFilters, cosmeticsForHost, hidingOff, indexCosmetics, networkPath, networkPathHelp, type CosmeticRule, type NetworkRule } from "../shared/filters.js";
-import { core, pruneLists, readLists, updateSubscriptions } from "./subscriptions.js";
+import { core, pruneLists, readLists, updateSubscriptions, type ListFailure } from "./subscriptions.js";
 import { blockedHosts, completeLog, numberRules, recordBlock, type BlockLog } from "../shared/stats.js";
 import { toolbarTitle } from "../shared/toolbar.js";
 import { addLine, hidingOffEntry, hidingOffLine, readRules, removeLine } from "../shared/my-rules.js";
@@ -346,14 +346,32 @@ chrome.runtime.onStartup.addListener(() => {
     .then(() => scheduleApplyLists())
     .catch((error: unknown) => console.error("Could not restore filtering:", error));
 });
-async function subscriptions(operation: "refresh" | "add" | "remove", id = "", input?: string) {
+// listError: what the last refresh could not update, per list ([{id, message}]); 1.5 stored one string.
+async function subscriptions(operation: "refresh" | "add" | "remove", id = "", input?: string): Promise<string | undefined> {
+  const failures: ListFailure[] = [];
   try {
-    await scheduleApplyLists((settings) => updateSubscriptions(settings, operation, id, input), true);
-    await chrome.storage.local.remove("listError");
+    await scheduleApplyLists((settings) => updateSubscriptions(settings, operation, id, input, failures), true);
   } catch (error) {
-    await chrome.storage.local.set({ listError: errorText(error) });
+    if (operation === "refresh") {
+      // Every list failed (the error lists them), or applying the result failed.
+      const message = errorText(error);
+      const all = failures.map((failure) => failure.message).join(" ");
+      await chrome.storage.local.set({ listError: failures.length && message === all ? failures : [...failures, { id: "", message }] });
+    }
     throw error;
   }
+  if (operation === "refresh") {
+    if (failures.length) await chrome.storage.local.set({ listError: failures });
+    else await chrome.storage.local.remove("listError");
+  } else if (operation === "remove") {
+    const { listError } = await chrome.storage.local.get("listError");
+    if (Array.isArray(listError) && listError.some((failure: ListFailure) => failure.id === id)) {
+      const rest = listError.filter((failure: ListFailure) => failure.id !== id);
+      if (rest.length) await chrome.storage.local.set({ listError: rest });
+      else await chrome.storage.local.remove("listError");
+    }
+  }
+  return failures.length ? failures.map((failure) => failure.message).join(" ") : undefined;
 }
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "refresh") void subscriptions("refresh").catch(() => console.error("List refresh failed. See Settings."));
@@ -661,9 +679,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!sender.url?.startsWith(chrome.runtime.getURL(""))) return;
   if (message.type === "SAVE_SETTINGS" || message.type === "SUBSCRIPTIONS") {
     const task = message.type === "SAVE_SETTINGS"
-      ? scheduleApplyLists(async () => message.settings)
+      ? scheduleApplyLists(async () => message.settings).then(() => undefined)
       : subscriptions(message.operation, message.id, message.url);
-    void task.then(() => sendResponse({ ok: true, revision: message.settings?.revision }))
+    void task.then((warning) => sendResponse({ ok: true, revision: message.settings?.revision, warning }))
       .catch((error: unknown) => sendResponse({ error: errorText(error) }));
     return true;
   }

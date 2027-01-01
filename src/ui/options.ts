@@ -1055,7 +1055,8 @@ async function changeList(action: string, id = "", input?: string) {
     if (!result?.ok) throw new Error(result?.error ?? "No response from Chrome.");
     settings.subscriptions = (await getSettings()).subscriptions;
     await renderLists();
-    status("list-status", "Lists applied. Reload open pages for cleanup changes.");
+    if (result.warning) status("list-status", `Lists applied. Not updated: ${result.warning}`, true);
+    else status("list-status", "Lists applied. Reload open pages for cleanup changes.");
   } catch (error) { status("list-status", errorText(error), true); }
   finally {
     buttons.forEach((b) => b.disabled = false);
@@ -1104,7 +1105,8 @@ void getSettings().then(async (value) => {
   renderAdded();
   await renderLists();
   const { listError } = await chrome.storage.local.get("listError");
-  if (typeof listError === "string") status("list-status", listError, true);
+  const problem = Array.isArray(listError) ? listError.map((failure: { message?: unknown }) => String(failure.message)).join(" ") : listError;
+  if (typeof problem === "string" && problem) status("list-status", `Last update: ${problem}`, true);
 }).catch((error: unknown) => status("scope", `Settings unavailable: ${errorText(error)}`, true));
 
 const links = document.querySelectorAll<HTMLAnchorElement>("nav a");
