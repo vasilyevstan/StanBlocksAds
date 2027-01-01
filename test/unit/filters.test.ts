@@ -326,20 +326,24 @@ describe("list refresh", () => {
       return new Response("[Adblock Plus]\n||malware.test^\n");
     });
     vi.stubGlobal("caches", { open: async () => ({ put: async () => undefined }) });
+    vi.stubGlobal("chrome", { permissions: { contains: async () => true } });
     const result = await updateSubscriptions(withLists(saved("threats", retired), saved("custom-list", custom)), "refresh", "");
     expect(requested).toEqual([sources.threats[1], custom]);
     expect(result.subscriptions.map((list) => list.url)).toEqual([sources.threats[1], custom]);
   });
 
-  it("names the host to allow when a refresh can't reach it, and keeps other download errors", async () => {
-    vi.stubGlobal("fetch", async () => { throw new TypeError("Failed to fetch"); });
+  it("names the host to allow and doesn't contact it without access, and keeps other download errors", async () => {
+    let fetched = 0;
+    vi.stubGlobal("fetch", async () => { fetched++; throw new TypeError("Failed to fetch"); });
     let granted = false;
     vi.stubGlobal("chrome", { permissions: { contains: async () => granted } });
     await expect(updateSubscriptions(withLists(saved("threats", retired)), "refresh", ""))
       .rejects.toThrow("Potential threats · HaGeZi TIF Mini: Allow access to hagezi-mirror.dnsbunker.org: choose Update now.");
+    expect(fetched).toBe(0);
     granted = true;
     await expect(updateSubscriptions(withLists(saved("threats", retired)), "refresh", ""))
       .rejects.toThrow("Potential threats · HaGeZi TIF Mini: Failed to fetch");
+    expect(fetched).toBe(1);
   });
 
   it("updates 3 lists at a time, keeps a failed list's stored copy and fails only when every list fails", async () => {
@@ -364,9 +368,12 @@ describe("list refresh", () => {
     expect(result.subscriptions.map((list) => [list.id, list.updated > 0])).toEqual([
       ["threats", false], ["ru", true], ["de", true], ["fr", true], ["es", true]]);
     expect(failures.sort((a, b) => a.id.localeCompare(b.id))).toEqual([
-      { id: "custom-list", message: `Custom list (${custom}): Failed to fetch` },
+      { id: "custom-list", message: `Custom list (${custom}): Failed to fetch. Its saved copy is missing, so it was turned off; turn it on again in Extra filters.` },
       { id: "threats", message: "Potential threats · HaGeZi TIF Mini: Failed to fetch" }]);
     for (const id of ["ru", "de", "fr", "es"]) down.add(sources[id][1]);
-    await expect(updateSubscriptions(lists, "refresh", "")).rejects.toThrow(/HaGeZi TIF Mini: Failed to fetch.*Custom list/);
+    // Nothing is saved when every list fails, so no list is said to be turned off.
+    const none: { id: string; message: string }[] = [];
+    await expect(updateSubscriptions(lists, "refresh", "", undefined, none)).rejects.toThrow(/HaGeZi TIF Mini: Failed to fetch.*Custom list/);
+    expect(none.find((failure) => failure.id === "custom-list")?.message).toBe(`Custom list (${custom}): Failed to fetch`);
   });
 });

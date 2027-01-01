@@ -100,6 +100,7 @@ async function start() {
     for (const name of node.classList) if (!seen.has(`.${name}`)) pending.add(`.${name}`);
   }
   function scan(node: Element) {
+    if (!generic) return;
     collect(node);
     node.querySelectorAll("[class],[id]").forEach(collect);
   }

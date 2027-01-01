@@ -1,4 +1,4 @@
-import { convertFilters, networkPath, networkPathHelp } from "../shared/filters.js";
+import { convertFilters, hidingOff, networkPath, networkPathHelp } from "../shared/filters.js";
 import { domainMatches, getSettings, pausedEntry, pauseTime, saveSettings, siteExcluded, type Settings } from "../shared/settings.js";
 import { countBlocks, sortBlocks, type BlockedHost, type BlockedSource, type Group, type HiddenSection, type ListInfo, type SortedBlocks } from "../shared/stats.js";
 import { blockedWhat, categoryPhrases, describeHost, groupByService, oftenNeeded, type Entities, type HostInfo } from "../shared/entities.js";
@@ -132,14 +132,18 @@ function applyState(settings: Settings): void {
   $("stop-pick").toggleAttribute("disabled", paused);
   // List hiding can be off here while blocking stays on; your own hides still apply.
   const hidingEntry = hidingOffEntry(settings.customFilters, hostname);
+  // Other forms, such as @@$elemhide,domain=a|b, are changed in My rules.
+  const otherForm = !hidingEntry && hidingOff(convertFilters(settings.customFilters.split(/\r?\n/)
+    .filter((line) => /\$.*\b(?:elemhide|ehide)\b/i.test(line)).join("\n")).cosmetic, hostname) === "all";
   $("site-options").hidden = paused;
   $("hiding-box").hidden = !settings.features.cosmetic;
   $<HTMLButtonElement>("pause-hour").disabled = false;
   const hiding = $<HTMLInputElement>("hiding-switch");
-  hiding.checked = !hidingEntry;
-  hiding.disabled = false;
-  $("hiding-label").textContent = hidingEntry && hidingEntry.site !== hostname
-    ? `Hide sections from filter lists (off on ${hidingEntry.site})` : "Hide sections from filter lists";
+  hiding.checked = !hidingEntry && !otherForm;
+  hiding.disabled = otherForm;
+  $("hiding-label").textContent = otherForm ? "Hide sections from filter lists (off by a rule in My rules)"
+    : hidingEntry && hidingEntry.site !== hostname ? `Hide sections from filter lists (off on ${hidingEntry.site})`
+      : "Hide sections from filter lists";
   // While paused there is nothing to hide or block here; the switch explains the state.
   $("hide").hidden = paused;
   $("network").hidden = paused;

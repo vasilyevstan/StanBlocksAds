@@ -341,16 +341,17 @@ chrome.runtime.onInstalled.addListener(async (details) => {
       void restoreRulesets().catch((error: unknown) => console.error("Could not restore the chosen filter lists:", error));
       void markStaleTabs().catch((error: unknown) => console.warn("Could not note pages opened before this version:", error));
     }
-    await scheduleApplyLists();
+    if (!await resumeEnded()) await scheduleApplyLists();
     if (details.reason === "install") await chrome.runtime.openOptionsPage();
   } catch (error) {
     console.error("Could not initialize filtering:", error);
   }
 });
 
+// A pause that ended while Chrome was closed ends with this first apply, before restored pages load.
 chrome.runtime.onStartup.addListener(() => {
   void removePreview()
-    .then(() => scheduleApplyLists())
+    .then(async () => { if (!await resumeEnded()) await scheduleApplyLists(); })
     .catch((error: unknown) => console.error("Could not restore filtering:", error));
 });
 // listError: what the last refresh could not update, per list ([{id, message}]); 1.5 stored one string.
@@ -371,9 +372,10 @@ async function subscriptions(operation: "refresh" | "add" | "remove", id = "", i
     if (failures.length) await chrome.storage.local.set({ listError: failures });
     else await chrome.storage.local.remove("listError");
   } else if (operation === "remove") {
+    // Removing a list clears its own problem, and a whole-refresh problem such as "Remove a list first".
     const { listError } = await chrome.storage.local.get("listError");
-    if (Array.isArray(listError) && listError.some((failure: ListFailure) => failure.id === id)) {
-      const rest = listError.filter((failure: ListFailure) => failure.id !== id);
+    if (Array.isArray(listError) && listError.some((failure: ListFailure) => failure.id === id || !failure.id)) {
+      const rest = listError.filter((failure: ListFailure) => failure.id !== id && failure.id);
       if (rest.length) await chrome.storage.local.set({ listError: rest });
       else await chrome.storage.local.remove("listError");
     }
@@ -382,12 +384,7 @@ async function subscriptions(operation: "refresh" | "add" | "remove", id = "", i
 }
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "refresh") void subscriptions("refresh").catch(() => console.error("List refresh failed. See Settings."));
-  if (alarm.name === "resume-sites") {
-    void resumeEnded().catch((error: unknown) => {
-      console.error("Could not end a timed pause; trying again in 5 minutes:", error);
-      void chrome.alarms.create("resume-sites", { when: Date.now() + 5 * 60_000 });
-    });
-  }
+  if (alarm.name === "resume-sites") void resumeEnded().catch((error: unknown) => console.error("Could not end a timed pause:", error));
 });
 
 // One alarm for the earliest timed pause; a pause that already ended is resumed right away.
@@ -397,16 +394,26 @@ async function syncResumeAlarm(settings: Settings) {
   if (when === undefined) await chrome.alarms.clear("resume-sites");
   else await chrome.alarms.create("resume-sites", { when: Math.max(when, Date.now() + 1000) });
 }
-async function resumeEnded() {
+// Ends the timed pauses that are due (true if it applied), or re-arms the alarm, independently of any apply.
+async function resumeEnded(): Promise<boolean> {
   const current = await getSettings();
-  if (!pauseDeadlines(current, Date.now()).ended.length) return syncResumeAlarm(current);
+  if (!pauseDeadlines(current, Date.now()).ended.length) {
+    await syncResumeAlarm(current);
+    return false;
+  }
   let ended: string[] = [];
-  await scheduleApplyLists(async (latest) => {
-    const deadlines = pauseDeadlines(latest, Date.now());
-    ended = deadlines.ended;
-    return { ...latest, pausedSites: latest.pausedSites.filter((site) => !ended.includes(site)), pauseExpires: deadlines.pauseExpires };
-  });
+  try {
+    await scheduleApplyLists(async (latest) => {
+      const deadlines = pauseDeadlines(latest, Date.now());
+      ended = deadlines.ended;
+      return { ...latest, pausedSites: latest.pausedSites.filter((site) => !ended.includes(site)), pauseExpires: deadlines.pauseExpires };
+    });
+  } catch (error) {
+    await chrome.alarms.create("resume-sites", { when: Date.now() + 5 * 60_000 });
+    throw error;
+  }
   for (const site of ended) await refreshTitles(site);
+  return true;
 }
 
 const editors = new Map<number, chrome.runtime.Port>();
@@ -494,13 +501,17 @@ async function toggleSite(tabId: number, expectedUrl?: string, minutes?: number)
   if (!tab.url || !/^https?:/.test(tab.url)) throw new Error("Open a regular web page first.");
   const hostname = new URL(tab.url).hostname;
   if (expectedUrl && new URL(expectedUrl).hostname !== hostname) throw new Error("The tab changed sites. Try again.");
+  // Pause for a while from a panel that hadn't seen a pause made elsewhere: keep that pause, change nothing.
+  if (minutes && pausedEntry(await getSettings(), hostname)) return true;
   let paused = false;
   let site = hostname;
   await removePreview(tabId);
   await scheduleApplyLists(async (current) => {
     const entry = pausedEntry(current, hostname);
-    paused = !entry;
+    paused = !entry || Boolean(minutes);
     site = entry ?? hostname;
+    // The same, for a pause made while this one waited in the queue.
+    if (entry && minutes) return current;
     const { [hostname]: _, ...pauseExpires } = current.pauseExpires;
     if (!entry && minutes) pauseExpires[hostname] = Date.now() + minutes * 60_000;
     return { ...current, pauseExpires, pausedSites: entry

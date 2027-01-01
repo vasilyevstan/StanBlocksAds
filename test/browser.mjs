@@ -963,6 +963,19 @@ try {
     await afterLoad(site, () => panelEval(`document.querySelector("#hiding-switch").click(), true`));
     await site.waitForFunction(() => getComputedStyle(document.querySelector(".ad-slot")).display === "none");
     assert.doesNotMatch(await customFilters(), /elemhide/);
+    // Another form of the rule is changed in My rules: the switch shows hiding off and can't remove that rule.
+    const saveFilters = (text) => setup.evaluate(async (filters) => {
+      const { settings } = await chrome.runtime.sendMessage({ type: "GET_STATE" });
+      const response = await chrome.runtime.sendMessage({ type: "SAVE_SETTINGS", settings: { ...settings, customFilters: filters } });
+      if (!response?.ok) throw new Error(response?.error);
+    }, text);
+    const filtersBefore = await customFilters();
+    await saveFilters(`${filtersBefore}\n@@$elemhide,domain=othernews.test`);
+    await waitPanel((v) => v.hidingShown && !v.hiding, "panel shows hiding off by another rule form");
+    assert.deepEqual(await panelEval(`[document.querySelector("#hiding-switch").disabled, document.querySelector("#hiding-label").textContent]`),
+      [true, "Hide sections from filter lists (off by a rule in My rules)"]);
+    await saveFilters(filtersBefore);
+    await waitPanel((v) => v.hidingShown && v.hiding, "switch on again without that rule");
     await saveOwnHides([]);
     await afterLoad(site, () => site.reload());
 
@@ -978,6 +991,10 @@ try {
     const until = timed.expires["othernews.test"];
     assert.ok(Math.abs(until - Date.now() - 3600_000) < 60_000, "the pause ends in an hour");
     assert.ok(Math.abs(await worker.evaluate(async () => (await chrome.alarms.get("resume-sites"))?.scheduledTime) - until) < 1000);
+    // Pause 1 hour from a panel that hadn't seen this pause keeps the pause as it is.
+    assert.deepEqual(await setup.evaluate(([tabId, url]) => chrome.runtime.sendMessage({ type: "TOGGLE_SITE", tabId, url, minutes: 60 }),
+      [siteTab, site.url()]), { paused: true });
+    assert.deepEqual(await pauseState(), timed, "a second timed pause changes nothing");
     await setup.waitForFunction(() => document.querySelector("#off-sites").textContent.startsWith("othernews.test · Turned off until"));
     await setup.evaluate(async () => {
       const { settings } = await chrome.runtime.sendMessage({ type: "GET_STATE" });
@@ -1191,12 +1208,20 @@ try {
   await extensionPage.waitForFunction(async () => (await chrome.declarativeNetRequest.getEnabledRulesets()).includes("notifications"));
   assert.match((await noticeList()).row, /^Fanboy’s NotificationsOn · /);
   // Sources and rule counts: the rule space in use, as Chrome counts it, against Chrome's own limits.
-  await extensionPage.waitForFunction(async () => {
+  const ruleSpaceShown = () => extensionPage.waitForFunction(async () => {
     const rules = await chrome.declarativeNetRequest.getDynamicRules();
     const regex = rules.filter((rule) => rule.condition.regexFilter).length;
-    return document.querySelector("#rule-space").textContent === `Chrome rule space: ${rules.length.toLocaleString()} of 30,000 added rules, ` +
+    const space = document.querySelector("#rule-space");
+    return !space.hidden && space.textContent === `Chrome rule space: ${rules.length.toLocaleString()} of 30,000 added rules, ` +
       `${regex.toLocaleString()} of 1,000 pattern rules.`;
   });
+  await ruleSpaceShown();
+  // Turning the extension off and on empties session storage: Settings then reads the rules once.
+  await extensionPage.evaluate(() => {
+    document.querySelector("#rule-space").textContent = "";
+    return chrome.storage.session.remove("ruleSpace");
+  });
+  await ruleSpaceShown();
   await notices.close();
   await page.goto(origin);
   await extensionPage.waitForFunction(async () => {

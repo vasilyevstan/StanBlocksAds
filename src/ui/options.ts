@@ -139,7 +139,7 @@ function renderProtection(): void {
     const toggle = control("automatic");
     toggle.disabled = true;
     try {
-      if (toggle.checked) await grantLists(settings);
+      if (toggle.checked && !await grantLists(settings)) throw new Error("List access was not granted.");
       const current = await getSettings();
       current.controls.automatic = toggle.checked;
       await save(current);
@@ -1011,10 +1011,10 @@ const catalog = $<HTMLSelectElement>("catalog");
 const report = fetch("report.json").then((r): Promise<{
   generatedAt: string; lists: { id: string; title: string; networkBuilt: number; cosmeticsParsed: number }[];
 }> => r.json());
-async function grantLists(current: Settings, url?: string) {
+async function grantLists(current: Settings, url?: string): Promise<boolean> {
   const urls = url ? [url] : [...Object.keys(current.lists).map((id) => sources[id][1]), ...current.subscriptions.map(listURL)];
   const origins = [...new Set(urls.map((value) => `https://${new URL(value).hostname}/*`))];
-  if (!await chrome.permissions.request({ origins })) throw new Error("List access was not granted.");
+  return chrome.permissions.request({ origins });
 }
 async function renderLists() {
   const build = await report;
@@ -1071,10 +1071,15 @@ async function renderLists() {
   await showRuleSpace();
   summary();
 }
-// What this extension adds to Chrome's rule space, as last applied; hidden until the worker has applied once.
+// What this extension adds to Chrome's rule space, as last applied. Session storage is empty after the extension
+// is turned off and on again; then read the rules once.
 async function showRuleSpace() {
   const stored: { ruleSpace?: { dynamic: number; regex: number } } = await chrome.storage.session.get("ruleSpace").catch(() => ({}));
-  const { ruleSpace } = stored;
+  let { ruleSpace } = stored;
+  if (!ruleSpace) {
+    const rules = await chrome.declarativeNetRequest.getDynamicRules().catch(() => undefined);
+    if (rules) ruleSpace = { dynamic: rules.length, regex: rules.filter((rule) => rule.condition.regexFilter).length };
+  }
   const space = $("rule-space");
   space.hidden = !ruleSpace;
   if (!ruleSpace) return;
@@ -1091,7 +1096,10 @@ async function changeList(action: string, id = "", input?: string) {
   status("list-status", action === "remove" ? "Removing list…" : "Downloading rules…");
   try {
     const url = input === undefined ? undefined : subscriptionURL(input);
-    if (action !== "remove") await grantLists(settings, url ?? sources[id]?.[1]);
+    // A refresh goes on without access: the lists Chrome can't reach are reported one by one.
+    if (action !== "remove" && !await grantLists(settings, url ?? sources[id]?.[1]) && action !== "refresh") {
+      throw new Error("List access was not granted.");
+    }
     const result = await chrome.runtime.sendMessage({ type: "SUBSCRIPTIONS", operation: action, id, url });
     if (!result?.ok) throw new Error(result?.error ?? "No response from Chrome.");
     settings.subscriptions = (await getSettings()).subscriptions;
