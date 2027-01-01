@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { convertFilters, cosmeticsForHost, indexCosmetics, networkPath, packNetworkRules } from "../../src/shared/filters.js";
+import { convertFilters, cosmeticsForHost, hidingOff, indexCosmetics, networkPath, packNetworkRules } from "../../src/shared/filters.js";
 import { compileList, updateSubscriptions } from "../../src/background/subscriptions.js";
 import { sources, subscriptionURL } from "../../src/shared/sources.js";
 import { DEFAULT_SETTINGS, type Subscription } from "../../src/shared/settings.js";
@@ -280,6 +280,34 @@ describe("filter conversion", () => {
     expect(result.cosmetic).toHaveLength(0);
     expect(result.skipped.unsupported_cosmetic).toBe(2);
   });
+
+  it("turns $generichide and $elemhide site exceptions into hiding switches, whichever order they come in", () => {
+    const lines = [
+      "##.ad",
+      "news.test##.promo",
+      "@@||news.test^$generichide",
+      "@@||shop.test^$ghide",
+      "@@||shop.test^$elemhide",
+      "@@$generichide,domain=a.test|b.test|~c.a.test",
+    ];
+    for (const text of [lines.join("\n"), [...lines].reverse().join("\n")]) {
+      const result = convertFilters(text);
+      expect(result.lineErrors).toEqual([]);
+      expect(hidingOff(result.cosmetic, "www.news.test")).toBe("generic");
+      expect(hidingOff(result.cosmetic, "shop.test")).toBe("all");
+      expect(hidingOff(result.cosmetic, "b.test")).toBe("generic");
+      expect(hidingOff(result.cosmetic, "x.c.a.test")).toBeUndefined();
+      expect(hidingOff(result.cosmetic, "fakenews.test")).toBeUndefined();
+      expect(cosmeticsForHost(result.cosmetic, "news.test").sort()).toEqual([".ad", ".promo"]);
+      const index = indexCosmetics(result.cosmetic);
+      expect(hidingOff(index["@news.test"], "news.test")).toBe("generic");
+      expect(hidingOff(index["@a.test"], "x.c.a.test")).toBeUndefined();
+    }
+    for (const text of ["@@||x.test/path^$generichide", "@@||x.test^$generichide,third-party", "@@||x.test^$generichide,elemhide",
+      "@@$generichide", "@@$elemhide,domain=~x.test", "@@||x.test^$generichide,domain=y.test"]) {
+      expect(convertFilters(text).cosmetic, text).toEqual([]);
+    }
+  });
 });
 
 describe("list refresh", () => {
@@ -298,19 +326,54 @@ describe("list refresh", () => {
       return new Response("[Adblock Plus]\n||malware.test^\n");
     });
     vi.stubGlobal("caches", { open: async () => ({ put: async () => undefined }) });
+    vi.stubGlobal("chrome", { permissions: { contains: async () => true } });
     const result = await updateSubscriptions(withLists(saved("threats", retired), saved("custom-list", custom)), "refresh", "");
     expect(requested).toEqual([sources.threats[1], custom]);
     expect(result.subscriptions.map((list) => list.url)).toEqual([sources.threats[1], custom]);
   });
 
-  it("names the host to allow when a refresh can't reach it, and keeps other download errors", async () => {
-    vi.stubGlobal("fetch", async () => { throw new TypeError("Failed to fetch"); });
+  it("names the host to allow and doesn't contact it without access, and keeps other download errors", async () => {
+    let fetched = 0;
+    vi.stubGlobal("fetch", async () => { fetched++; throw new TypeError("Failed to fetch"); });
     let granted = false;
     vi.stubGlobal("chrome", { permissions: { contains: async () => granted } });
     await expect(updateSubscriptions(withLists(saved("threats", retired)), "refresh", ""))
       .rejects.toThrow("Potential threats · HaGeZi TIF Mini: Allow access to hagezi-mirror.dnsbunker.org: choose Update now.");
+    expect(fetched).toBe(0);
     granted = true;
     await expect(updateSubscriptions(withLists(saved("threats", retired)), "refresh", ""))
       .rejects.toThrow("Potential threats · HaGeZi TIF Mini: Failed to fetch");
+    expect(fetched).toBe(1);
+  });
+
+  it("updates 3 lists at a time, keeps a failed list's stored copy and fails only when every list fails", async () => {
+    let active = 0;
+    let most = 0;
+    const down = new Set([sources.threats[1], custom]);
+    vi.stubGlobal("fetch", async (url: string) => {
+      most = Math.max(most, ++active);
+      await new Promise((done) => setTimeout(done, 5));
+      active--;
+      if (down.has(url)) throw new TypeError("Failed to fetch");
+      return new Response("[Adblock Plus]\n||malware.test^\n");
+    });
+    vi.stubGlobal("chrome", { permissions: { contains: async () => true } });
+    vi.stubGlobal("caches", { open: async () => ({ put: async () => undefined,
+      match: async (key: string) => key === "https://filters.invalid/threats" ? new Response("{}") : undefined }) });
+    const lists = withLists(saved("threats", sources.threats[1]), saved("custom-list", custom),
+      ...["ru", "de", "fr", "es"].map((id) => saved(id, sources[id][1])));
+    const failures: { id: string; message: string }[] = [];
+    const result = await updateSubscriptions(lists, "refresh", "", undefined, failures);
+    expect(most).toBe(3);
+    expect(result.subscriptions.map((list) => [list.id, list.updated > 0])).toEqual([
+      ["threats", false], ["ru", true], ["de", true], ["fr", true], ["es", true]]);
+    expect(failures.sort((a, b) => a.id.localeCompare(b.id))).toEqual([
+      { id: "custom-list", message: `Custom list (${custom}): Failed to fetch. Its saved copy is missing, so it was turned off; turn it on again in Extra filters.` },
+      { id: "threats", message: "Potential threats · HaGeZi TIF Mini: Failed to fetch" }]);
+    for (const id of ["ru", "de", "fr", "es"]) down.add(sources[id][1]);
+    // Nothing is saved when every list fails, so no list is said to be turned off.
+    const none: { id: string; message: string }[] = [];
+    await expect(updateSubscriptions(lists, "refresh", "", undefined, none)).rejects.toThrow(/HaGeZi TIF Mini: Failed to fetch.*Custom list/);
+    expect(none.find((failure) => failure.id === "custom-list")?.message).toBe(`Custom list (${custom}): Failed to fetch`);
   });
 });

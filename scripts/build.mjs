@@ -70,7 +70,7 @@ for (const [id, file, title, source] of definitions) {
 const total = reports.reduce((sum, item) => sum + item.networkBuilt, 0);
 if (total > 30_000 || regexCount > 1000) throw new Error(`Chrome allocation exceeded: ${total} static, ${regexCount} regex`);
 cosmeticRules = [...new Map(cosmeticRules.map((rule) =>
-  [`${rule.list}\0${rule.selector}\0${rule.include.join(",")}\0${rule.exclude.join(",")}\0${rule.exception}`, rule],
+  [`${rule.list}\0${rule.selector}\0${rule.include.join(",")}\0${rule.exclude.join(",")}\0${rule.exception}\0${rule.off ?? ""}`, rule],
 )).values()];
 
 const index = indexCosmetics(cosmeticRules);
@@ -78,7 +78,7 @@ await writeFile(join(stage, "rules/cosmetics.json"), JSON.stringify(index));
 let separateCount = 0;
 for (const [id, rules] of separateRules) {
   const unique = [...new Map(rules.map((rule) =>
-    [`${rule.selector}\0${rule.include.join(",")}\0${rule.exclude.join(",")}\0${rule.exception}`, rule])).values()];
+    [`${rule.selector}\0${rule.include.join(",")}\0${rule.exclude.join(",")}\0${rule.exception}\0${rule.off ?? ""}`, rule])).values()];
   separateCount += unique.length;
   await writeFile(join(stage, "rules", `${id}-cosmetics.json`), JSON.stringify(indexCosmetics(unique)));
 }

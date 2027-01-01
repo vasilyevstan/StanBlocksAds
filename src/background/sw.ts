@@ -1,10 +1,10 @@
-import { domainMatches, getSettings, pausedEntry, siteExcluded, type Settings } from "../shared/settings.js";
+import { domainMatches, getSettings, pauseDeadlines, pausedEntry, ruleLimits, siteExcluded, type Settings } from "../shared/settings.js";
 import { youtubeHosts } from "../shared/youtube.js";
-import { convertFilters, cosmeticsForHost, indexCosmetics, networkPath, networkPathHelp, type CosmeticRule, type NetworkRule } from "../shared/filters.js";
-import { core, pruneLists, readLists, updateSubscriptions } from "./subscriptions.js";
+import { convertFilters, cosmeticsForHost, hidingOff, indexCosmetics, networkPath, networkPathHelp, type CosmeticRule, type NetworkRule } from "../shared/filters.js";
+import { core, pruneLists, readLists, updateSubscriptions, type ListFailure } from "./subscriptions.js";
 import { blockedHosts, completeLog, numberRules, recordBlock, type BlockLog } from "../shared/stats.js";
 import { toolbarTitle } from "../shared/toolbar.js";
-import { readRules } from "../shared/my-rules.js";
+import { addLine, hidingOffEntry, hidingOffLine, readRules, removeLine } from "../shared/my-rules.js";
 import { paramsRule, pingRule } from "../shared/protections.js";
 
 const RULESET_IDS = chrome.runtime.getManifest().declarative_net_request?.rule_resources
@@ -30,18 +30,20 @@ const loadIndex = (path: string) => fetch(chrome.runtime.getURL(path)).then((res
 // Keep local ad-slot rules when a downloaded list replaces bundled EasyList.
 const adSlots: CosmeticRule[] = ["adsbygoogle", "advertisement", "ad-container", "ad-banner", "adbox", "advertising"]
   .map((name) => ({ selector: `aside.${name}`, include: [], exclude: [] }));
-let shownCache: { text: string; rules: { site: string; selector: string }[] } | undefined;
-function shownSections(text: string) {
+let shownCache: { text: string; rules: { site: string; selector: string }[]; off: CosmeticRule[] } | undefined;
+// The user's own rule text, read once per change: sections shown again, and sites where list hiding is off.
+function personalRules(text: string) {
   if (shownCache?.text !== text) {
-    shownCache = { text, rules: readRules(text).flatMap((item) => item.kind === "show" ? [{ site: item.site, selector: item.selector }] : []) };
+    shownCache = { text, rules: readRules(text).flatMap((item) => item.kind === "show" ? [{ site: item.site, selector: item.selector }] : []),
+      off: convertFilters(text).cosmetic.filter((rule) => rule.off) };
   }
-  return shownCache.rules;
+  return shownCache;
 }
 async function pageRules(url: URL, tokens: string[], initial: boolean) {
   const host = url.hostname;
   const settings = await getSettings();
   if (!settings.features.cosmetic || siteExcluded(settings, url)) {
-    return { selectors: [], cookies: [], mine: [] };
+    return { selectors: [], cookies: [], mine: [], generic: false };
   }
   cosmeticIndex ??= loadIndex("rules/cosmetics.json");
   // Lists without hiding rules (such as the threat list) are never read here.
@@ -50,36 +52,43 @@ async function pageRules(url: URL, tokens: string[], initial: boolean) {
   const notices = settings.controls.distractions && !replaced.has("notifications");
   if (notices) noticeIndex ??= loadIndex("rules/notifications-cosmetics.json");
   const [index, extra, notice] = await Promise.all([cosmeticIndex, extraIndex, notices ? noticeIndex : undefined]);
+  // A list downloaded before 1.6.0 has no hiding exceptions, so the bundled ones stay.
   const lookup = (key: string) => [
-    ...(index[key] ?? []).filter((r) => !r.list || !replaced.has(r.list)),
+    ...(index[key] ?? []).filter((r) => r.off || !r.list || !replaced.has(r.list)),
     ...(extra[key] ?? []),
     ...(notice?.[key] ?? []),
   ];
   const labels = host.split(".");
+  const personal = personalRules(settings.customFilters);
   const scoped = ["*", ...labels.map((_, i) => `@${labels.slice(i).join(".")}`)]
-    .flatMap(lookup).filter((r) => initial || r.exception);
-  const rules = [...scoped, ...tokens.flatMap(lookup)]
-    .filter((r) => !r.list || settings.lists[r.list]);
-  if (initial && settings.lists.ads) rules.push(...adSlots);
+    .flatMap(lookup).filter((r) => (initial || r.exception) && (!r.list || settings.lists[r.list]));
+  const off = hidingOff([...scoped, ...personal.off], host);
+  let rules = [...scoped, ...(off ? [] : tokens.flatMap(lookup))].filter((r) => !r.list || settings.lists[r.list]);
+  if (initial && settings.lists.ads && !off) rules.push(...adSlots);
+  // $generichide keeps site rules (and exceptions); $elemhide turns off all list hiding. Your own hides stay.
+  if (off) rules = off === "all" ? [] : rules.filter((r) => r.include.length || r.exception);
   const selectors = cosmeticsForHost(rules, host);
   const cookieSet = new Set(cosmeticsForHost(rules.filter((r) => r.list === "cookies"), host));
   const mine = initial ? [...settings.customCosmetic, ...settings.importedCosmetic]
     .filter((r) => domainMatches(host, r.hostname)).map((r) => r.selector) : [];
   selectors.push(...mine);
-  if (initial && settings.lists.ads && domainMatches(host, "postimees.ee")) {
-    selectors.push(".dfp-ad.dfp-ad--super-sitehat", ".aside--ad");
+  if (off !== "all") {
+    if (initial && settings.lists.ads && domainMatches(host, "postimees.ee")) {
+      selectors.push(".dfp-ad.dfp-ad--super-sitehat", ".aside--ad");
+    }
+    if (initial && settings.lists.ads && domainMatches(host, "cnn.com")) selectors.push(".ad-slot-rail_right");
+    if (initial && settings.controls.summaries && /^(www\.)?google\.(com|ee|de|fr|co\.uk)$/.test(host)) {
+      selectors.push('#search [data-attrid="ai_overview"]', "#search .hdzaWe");
+    }
   }
-  if (initial && settings.lists.ads && domainMatches(host, "cnn.com")) selectors.push(".ad-slot-rail_right");
-  if (initial && settings.controls.summaries && /^(www\.)?google\.(com|ee|de|fr|co\.uk)$/.test(host)) {
-    selectors.push('#search [data-attrid="ai_overview"]', "#search .hdzaWe");
-  }
-  if (initial && settings.controls.distractions) {
+  if (initial && settings.controls.distractions && !off) {
     selectors.push(".newsletter-popup", ".floating-video-ad", ".survey-popup", ".push-notification-prompt");
   }
   // A section the user showed again (their site#@#selector rule) stays visible there, whichever rule hid it.
-  const shown = new Set(shownSections(settings.customFilters).filter((r) => domainMatches(host, r.site)).map((r) => r.selector));
+  const shown = new Set(personal.rules.filter((r) => domainMatches(host, r.site)).map((r) => r.selector));
   const visible = (s: string) => !shown.has(s);
-  return { selectors: [...new Set(selectors)].filter(visible), cookies: selectors.filter((s) => cookieSet.has(s) && visible(s)), mine };
+  // Without rules for every site, new class names and ids on the page can't add anything: the page stops sending them.
+  return { selectors: [...new Set(selectors)].filter(visible), cookies: selectors.filter((s) => cookieSet.has(s) && visible(s)), mine, generic: !off };
 }
 
 // Saved rules and their one-tab test must win and lose against list rules in the same way.
@@ -128,12 +137,16 @@ async function applyLists(settings: Settings): Promise<void> {
         condition: { requestDomains: settings.pausedSites, resourceTypes: ["main_frame"] } });
     }
   }
-  if (addRules.length > 30000 || addRules.filter((r) => r.condition.regexFilter).length > 1000) {
-    throw new Error("Chrome capacity exceeded (30,000 dynamic rules or 1,000 regex rules). Remove a list first.");
+  const regex = addRules.filter((r) => r.condition.regexFilter).length;
+  const limits = ruleLimits();
+  if (addRules.length > limits.dynamic || regex > limits.regex) {
+    throw new Error(`Chrome capacity exceeded (${limits.dynamic.toLocaleString("en")} dynamic rules or ${limits.regex.toLocaleString("en")} regex rules). Remove a list first.`);
   }
   await chrome.declarativeNetRequest.updateDynamicRules({
     removeRuleIds: (await chrome.declarativeNetRequest.getDynamicRules()).map((r) => r.id), addRules,
   });
+  // For Settings: the rule space in use, without reading every rule back.
+  await chrome.storage.session.set({ ruleSpace: { dynamic: addRules.length, regex } }).catch(() => undefined);
   const enabled = await setRulesets(enableRulesetIds);
   if (enableRulesetIds.some((id) => !enabled.includes(id))) throw new Error("Not enough static rule capacity.");
   await syncCosmetics(settings);
@@ -142,6 +155,7 @@ async function applyLists(settings: Settings): Promise<void> {
   await chrome.action.setBadgeBackgroundColor({ color: "#2453cc" });
   if (!settings.controls.automatic) await chrome.alarms.clear("refresh");
   else if (!await chrome.alarms.get("refresh")) await chrome.alarms.create("refresh", { periodInMinutes: 1440 });
+  await syncResumeAlarm(settings);
   extraIndex = undefined;
   if (!settings.controls.distractions) noticeIndex = undefined;
   if (settings.controls.debug) console.info("Applied filtering:", enabled.length, "static lists,", addRules.length, "dynamic rules");
@@ -209,6 +223,8 @@ function scheduleApplyLists(change?: Change, prune = false): Promise<void> {
     // A label names a rule line in My rules, so it goes when its line goes, whichever window removed it.
     const present = new Set(next.customFilters.split(/\r?\n/).map((line) => line.trim()));
     next.ruleLabels = Object.fromEntries(Object.entries(next.ruleLabels ?? {}).filter(([line]) => present.has(line)));
+    // A pause's deadline goes with the pause, whichever window resumed it.
+    next.pauseExpires = Object.fromEntries(Object.entries(next.pauseExpires ?? {}).filter(([site]) => next.pausedSites.includes(site)));
     try {
       await syncMenu(next.controls.contextMenu);
       await applyLists(next);
@@ -325,30 +341,80 @@ chrome.runtime.onInstalled.addListener(async (details) => {
       void restoreRulesets().catch((error: unknown) => console.error("Could not restore the chosen filter lists:", error));
       void markStaleTabs().catch((error: unknown) => console.warn("Could not note pages opened before this version:", error));
     }
-    await scheduleApplyLists();
+    if (!await resumeEnded()) await scheduleApplyLists();
     if (details.reason === "install") await chrome.runtime.openOptionsPage();
   } catch (error) {
     console.error("Could not initialize filtering:", error);
   }
 });
 
+// A pause that ended while Chrome was closed ends with this first apply, before restored pages load.
 chrome.runtime.onStartup.addListener(() => {
   void removePreview()
-    .then(() => scheduleApplyLists())
+    .then(async () => { if (!await resumeEnded()) await scheduleApplyLists(); })
     .catch((error: unknown) => console.error("Could not restore filtering:", error));
 });
-async function subscriptions(operation: "refresh" | "add" | "remove", id = "", input?: string) {
+// listError: what the last refresh could not update, per list ([{id, message}]); 1.5 stored one string.
+async function subscriptions(operation: "refresh" | "add" | "remove", id = "", input?: string): Promise<string | undefined> {
+  const failures: ListFailure[] = [];
   try {
-    await scheduleApplyLists((settings) => updateSubscriptions(settings, operation, id, input), true);
-    await chrome.storage.local.remove("listError");
+    await scheduleApplyLists((settings) => updateSubscriptions(settings, operation, id, input, failures), true);
   } catch (error) {
-    await chrome.storage.local.set({ listError: errorText(error) });
+    if (operation === "refresh") {
+      // Every list failed (the error lists them), or applying the result failed.
+      const message = errorText(error);
+      const all = failures.map((failure) => failure.message).join(" ");
+      await chrome.storage.local.set({ listError: failures.length && message === all ? failures : [...failures, { id: "", message }] });
+    }
     throw error;
   }
+  if (operation === "refresh") {
+    if (failures.length) await chrome.storage.local.set({ listError: failures });
+    else await chrome.storage.local.remove("listError");
+  } else if (operation === "remove") {
+    // Removing a list clears its own problem, and a whole-refresh problem such as "Remove a list first".
+    const { listError } = await chrome.storage.local.get("listError");
+    if (Array.isArray(listError) && listError.some((failure: ListFailure) => failure.id === id || !failure.id)) {
+      const rest = listError.filter((failure: ListFailure) => failure.id !== id && failure.id);
+      if (rest.length) await chrome.storage.local.set({ listError: rest });
+      else await chrome.storage.local.remove("listError");
+    }
+  }
+  return failures.length ? failures.map((failure) => failure.message).join(" ") : undefined;
 }
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "refresh") void subscriptions("refresh").catch(() => console.error("List refresh failed. See Settings."));
+  if (alarm.name === "resume-sites") void resumeEnded().catch((error: unknown) => console.error("Could not end a timed pause:", error));
 });
+
+// One alarm for the earliest timed pause; a pause that already ended is resumed right away.
+async function syncResumeAlarm(settings: Settings) {
+  const { ended, next } = pauseDeadlines(settings, Date.now());
+  const when = ended.length ? Date.now() : next;
+  if (when === undefined) await chrome.alarms.clear("resume-sites");
+  else await chrome.alarms.create("resume-sites", { when: Math.max(when, Date.now() + 1000) });
+}
+// Ends the timed pauses that are due (true if it applied), or re-arms the alarm, independently of any apply.
+async function resumeEnded(): Promise<boolean> {
+  const current = await getSettings();
+  if (!pauseDeadlines(current, Date.now()).ended.length) {
+    await syncResumeAlarm(current);
+    return false;
+  }
+  let ended: string[] = [];
+  try {
+    await scheduleApplyLists(async (latest) => {
+      const deadlines = pauseDeadlines(latest, Date.now());
+      ended = deadlines.ended;
+      return { ...latest, pausedSites: latest.pausedSites.filter((site) => !ended.includes(site)), pauseExpires: deadlines.pauseExpires };
+    });
+  } catch (error) {
+    await chrome.alarms.create("resume-sites", { when: Date.now() + 5 * 60_000 });
+    throw error;
+  }
+  for (const site of ended) await refreshTitles(site);
+  return true;
+}
 
 const editors = new Map<number, chrome.runtime.Port>();
 // Panel actions waiting for the panel of that tab to connect.
@@ -427,25 +493,50 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   checkDuringClick(tabId);
 });
 
-// Toggle the stored pause that covers the tab's top-level site, never a frame's origin.
-async function toggleSite(tabId: number, expectedUrl?: string): Promise<boolean> {
+// Toggle the stored pause that covers the tab's top-level site, never a frame's origin. `minutes` pauses for a while.
+async function toggleSite(tabId: number, expectedUrl?: string, minutes?: number): Promise<boolean> {
   if (!Number.isInteger(tabId) || tabId < 0) throw new Error("This page is still loading. Try again in a moment.");
+  if (minutes !== undefined && !(Number.isInteger(minutes) && minutes > 0 && minutes <= 1440)) throw new Error("Choose how long to pause.");
   const tab = await chrome.tabs.get(tabId);
   if (!tab.url || !/^https?:/.test(tab.url)) throw new Error("Open a regular web page first.");
   const hostname = new URL(tab.url).hostname;
   if (expectedUrl && new URL(expectedUrl).hostname !== hostname) throw new Error("The tab changed sites. Try again.");
+  // Pause for a while from a panel that hadn't seen a pause made elsewhere: keep that pause, change nothing.
+  if (minutes && pausedEntry(await getSettings(), hostname)) return true;
   let paused = false;
   let site = hostname;
   await removePreview(tabId);
   await scheduleApplyLists(async (current) => {
     const entry = pausedEntry(current, hostname);
-    paused = !entry;
+    paused = !entry || Boolean(minutes);
     site = entry ?? hostname;
-    return { ...current, pausedSites: entry
+    // The same, for a pause made while this one waited in the queue.
+    if (entry && minutes) return current;
+    const { [hostname]: _, ...pauseExpires } = current.pauseExpires;
+    if (!entry && minutes) pauseExpires[hostname] = Date.now() + minutes * 60_000;
+    return { ...current, pauseExpires, pausedSites: entry
       ? current.pausedSites.filter((site) => site !== entry) : [...current.pausedSites, hostname] };
   });
   await refreshTitles(site);
   return paused;
+}
+
+// Turns list hiding off (or back on) for the tab's site with a rule in My rules; network blocking stays.
+// Turning it on removes the rule that covers the page, which may name a parent domain.
+async function toggleHiding(tabId: number, expectedUrl?: string): Promise<boolean> {
+  if (!Number.isInteger(tabId) || tabId < 0) throw new Error("This page is still loading. Try again in a moment.");
+  const tab = await chrome.tabs.get(tabId);
+  if (!tab.url || !/^https?:/.test(tab.url)) throw new Error("Open a regular web page first.");
+  const hostname = new URL(tab.url).hostname;
+  if (expectedUrl && new URL(expectedUrl).hostname !== hostname) throw new Error("The tab changed sites. Try again.");
+  let hiding = false;
+  await scheduleApplyLists(async (current) => {
+    const entry = hidingOffEntry(current.customFilters, hostname);
+    hiding = Boolean(entry);
+    return { ...current, customFilters: entry ? removeLine(current.customFilters, entry.line)
+      : addLine(current.customFilters, hidingOffLine(hostname)) };
+  });
+  return hiding;
 }
 
 // Every open tab of a paused or resumed site shows the new state in its tooltip.
@@ -634,9 +725,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!sender.url?.startsWith(chrome.runtime.getURL(""))) return;
   if (message.type === "SAVE_SETTINGS" || message.type === "SUBSCRIPTIONS") {
     const task = message.type === "SAVE_SETTINGS"
-      ? scheduleApplyLists(async () => message.settings)
+      ? scheduleApplyLists(async () => message.settings).then(() => undefined)
       : subscriptions(message.operation, message.id, message.url);
-    void task.then(() => sendResponse({ ok: true, revision: message.settings?.revision }))
+    void task.then((warning) => sendResponse({ ok: true, revision: message.settings?.revision, warning }))
       .catch((error: unknown) => sendResponse({ error: errorText(error) }));
     return true;
   }
@@ -654,7 +745,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (message.type === "TOGGLE_SITE") {
-    void toggleSite(message.tabId, message.url).then((paused) => sendResponse({ paused }))
+    void toggleSite(message.tabId, message.url, message.minutes).then((paused) => sendResponse({ paused }))
+      .catch((error: unknown) => sendResponse({ error: errorText(error) }));
+    return true;
+  }
+  if (message.type === "TOGGLE_HIDING") {
+    void toggleHiding(message.tabId, message.url).then((hiding) => sendResponse({ hiding }))
       .catch((error: unknown) => sendResponse({ error: errorText(error) }));
     return true;
   }

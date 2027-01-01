@@ -54,6 +54,9 @@ details label[for] { display: block; margin: 12px 0 5px; }
 .switches { display: grid; margin-top: 6px; }
 .switches label { display: flex; align-items: center; gap: 7px; }
 .switches input { width: auto; }
+.check { display: flex; align-items: center; gap: 7px; }
+.check input { width: auto; margin: 0; }
+#site-options { margin-top: 8px; }
 .status { min-height: 22px; color: var(--good); }
 .status.error { color: #ffaaaa; }
 #credits, .status, #saved-rules span { overflow-wrap: anywhere; white-space: pre-wrap; }
@@ -249,6 +252,8 @@ body[data-mode="simple"] [data-advanced], body[data-mode="advanced"] [data-simpl
 .rule button { min-height: 32px; padding: 5px 12px; }
 .rule.done p { font-style: italic; }
 .rules .empty { color: var(--muted); font-size: 14px; }
+.rule-search { margin-top: 18px; }
+.rule-search label { display: block; margin-bottom: 5px; }
 #add-done { border-top: 0; margin-top: 4px; }
 #add-done li { border-bottom: 0; padding: 4px 0; }
 #other-rules { margin-top: 18px; }

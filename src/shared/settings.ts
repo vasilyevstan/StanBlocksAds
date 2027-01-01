@@ -38,6 +38,8 @@ export interface Settings {
   /** pings: block third-party background pings; params: remove tracking codes from opened links. */
   features: { cosmetic: boolean; youtube: boolean; pings: boolean; params: boolean };
   pausedSites: string[];
+  /** When a timed pause ends (ms since epoch), per paused site. pausedSites stays the source of truth. */
+  pauseExpires: Record<string, number>;
   customCosmetic: CustomCosmetic[];
   importedCosmetic: CustomCosmetic[];
   customFilters: string;
@@ -58,6 +60,7 @@ export const DEFAULT_SETTINGS: Settings = {
   mode: "simple",
   ...protection("balanced"),
   pausedSites: [],
+  pauseExpires: {},
   customCosmetic: [],
   importedCosmetic: [],
   customFilters: "",
@@ -77,6 +80,17 @@ export function pausedEntry(settings: Settings, hostname: string): string | unde
     .sort((a, b) => b.length - a.length)[0];
 }
 
+// Timed pauses: deadlines only for sites still paused, and the sites whose pause has ended by `now`.
+export function pauseDeadlines(settings: Pick<Settings, "pausedSites" | "pauseExpires">, now: number) {
+  const live = Object.entries(settings.pauseExpires ?? {})
+    .filter(([site, until]) => settings.pausedSites.includes(site) && Number.isFinite(until));
+  const ended = live.filter(([, until]) => until <= now).map(([site]) => site);
+  const kept = live.filter(([, until]) => until > now);
+  return { ended, pauseExpires: Object.fromEntries(kept), next: kept.length ? Math.min(...kept.map(([, until]) => until)) : undefined };
+}
+
+export const pauseTime = (until: number) => new Date(until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
 export async function getSettings(): Promise<Settings> {
   const { settings } = await chrome.storage.local.get("settings");
   const saved = settings as Partial<Settings> | undefined;
@@ -88,6 +102,7 @@ export async function getSettings(): Promise<Settings> {
     features: { ...protection(saved?.preset ?? DEFAULT_SETTINGS.preset).features, ...saved?.features },
     controls: { ...DEFAULT_SETTINGS.controls, ...saved?.controls },
     pausedSites: saved?.pausedSites ?? [],
+    pauseExpires: saved?.pauseExpires ?? {},
     customCosmetic: saved?.customCosmetic ?? [],
     customFilters: saved?.customFilters ?? "",
     ruleLabels: saved?.ruleLabels ?? {},
@@ -103,6 +118,12 @@ export async function saveSettings(settings: Settings): Promise<void> {
 
 export function domainMatches(host: string, site: string) {
   return host === site || host.endsWith(`.${site}`);
+}
+
+// Chrome's limits for rules added at run time (before Chrome 121, one limit of 5,000).
+export function ruleLimits() {
+  const api = chrome.declarativeNetRequest as Partial<Record<"MAX_NUMBER_OF_DYNAMIC_RULES" | "MAX_NUMBER_OF_REGEX_RULES", number>>;
+  return { dynamic: api.MAX_NUMBER_OF_DYNAMIC_RULES ?? 5000, regex: api.MAX_NUMBER_OF_REGEX_RULES ?? 1000 };
 }
 
 export function siteExcluded(settings: Settings, url: URL): boolean {

@@ -27,20 +27,15 @@ export function compileList(text: string, id: string) {
 
 async function download(id: string, url: string): Promise<Subscription> {
   const source = subscriptionURL(url);
-  let response: Response;
-  try {
-    response = await fetch(source, {
-      credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", cache: "no-store",
-      signal: AbortSignal.timeout(25000),
-    });
-  } catch (error) {
-    // A daily refresh can't ask for access, e.g. after a list moved to a new host.
-    const { hostname } = new URL(source);
-    if (!await chrome.permissions.contains({ origins: [`https://${hostname}/*`] })) {
-      throw new Error(`Allow access to ${hostname}: choose Update now.`);
-    }
-    throw error;
+  // Only hosts the user allowed are contacted; a daily refresh can't ask, e.g. after a list moved to a new host.
+  const { hostname } = new URL(source);
+  if (!await chrome.permissions.contains({ origins: [`https://${hostname}/*`] })) {
+    throw new Error(`Allow access to ${hostname}: choose Update now.`);
   }
+  const response = await fetch(source, {
+    credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", cache: "no-store",
+    signal: AbortSignal.timeout(25000),
+  });
   if (!response.ok || !response.body) throw new Error(`Download failed (HTTP ${response.status}).`);
   const reader = response.body.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -76,7 +71,12 @@ export async function readLists(settings: Settings, keep: (list: Subscription) =
   }));
 }
 
-export async function updateSubscriptions(settings: Settings, operation: "refresh" | "add" | "remove", id: string, input?: string) {
+export type ListFailure = { id: string; message: string };
+
+// Refresh downloads 3 lists at a time; a list that fails keeps its last downloaded copy (if still stored)
+// while the others update. Only when every list fails does the refresh fail.
+export async function updateSubscriptions(settings: Settings, operation: "refresh" | "add" | "remove", id: string, input?: string,
+  failures: ListFailure[] = []) {
   let lists = settings.subscriptions;
   if (operation === "remove") {
     lists = lists.filter((s) => s.id !== id);
@@ -90,11 +90,35 @@ export async function updateSubscriptions(settings: Settings, operation: "refres
     const targets = new Map(lists.map((s) => [s.id, listURL(s)]));
     for (const [key, on] of Object.entries(settings.lists)) if (on) targets.set(key, sources[key][1]);
     if (!targets.size) throw new Error("Enable a list first.");
-    lists = [];
-    for (const [key, url] of targets) {
-      try { lists.push(await download(key, url)); }
-      catch (error) { throw new Error(`${sources[key]?.[0] ?? "Custom list"}: ${error instanceof Error ? error.message : String(error)}`); }
-    }
+    const previous = new Map(lists.map((s) => [s.id, s]));
+    const queue = [...targets];
+    const results: (Subscription | undefined)[] = [];
+    const failed: (ListFailure & { gone: string })[] = [];
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(3, queue.length) }, async () => {
+      while (next < queue.length) {
+        const at = next++;
+        const [key, url] = queue[at];
+        try { results[at] = await download(key, url); }
+        catch (error) {
+          const old = previous.get(key);
+          let stored = false;
+          try { stored = Boolean(old && await (await caches.open(cacheName)).match(old.key)); }
+          catch { /* No stored copy to keep. */ }
+          if (stored) results[at] = old;
+          const gone = !old || stored ? "" : core(key) ? "Its saved copy is missing; the built-in copy is used."
+            : "Its saved copy is missing, so it was turned off; turn it on again in Extra filters.";
+          failed.push({ id: key, gone,
+            message: `${sources[key]?.[0] ?? `Custom list (${url})`}: ${error instanceof Error ? error.message : String(error)}` });
+        }
+      }
+    }));
+    // When every list fails nothing is saved, so no list loses its saved copy.
+    const all = failed.length === targets.size;
+    failures.push(...failed.map(({ id, message, gone }) =>
+      ({ id, message: gone && !all ? `${message.replace(/[^.!?]$/, "$&.")} ${gone}` : message })));
+    if (all) throw new Error(failed.map((failure) => failure.message).join(" "));
+    lists = results.filter((list): list is Subscription => Boolean(list));
   }
   return { ...settings, subscriptions: lists };
 }

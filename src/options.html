@@ -60,13 +60,15 @@
     <h3>List updates</h3>
     <p>Updates contact list publishers directly. Only supported rules are used.</p>
     <div class="row"><div class="switches" id="updates"></div><button id="refresh">Update now</button></div>
-    <details data-advanced><summary>Sources and rule counts</summary><div id="active-lists"></div><p id="totals"></p></details>
+    <details data-advanced><summary>Sources and rule counts</summary><div id="active-lists"></div><p id="totals"></p><p id="rule-space" hidden></p></details>
   </section>
   <section id="customize" hidden aria-labelledby="rules-title"><h2 id="rules-title">My rules</h2>
     <p>Changes you made for particular sites. They apply right away; reload open pages to see them.</p>
     <div id="draft-note" class="warning notice" data-simple hidden><p>You have unsaved changes in the rule editor.</p><button class="quiet" data-reveal="rules">Review in Advanced</button></div>
+    <div id="rule-search-box" class="rule-search" hidden><label for="rule-search">Find a rule</label>
+      <input type="search" id="rule-search" autocomplete="off" spellcheck="false" placeholder="Site, server or section"></div>
     <div class="rule-list"><h3 id="off-title">Sites where blocking is off</h3>
-      <p class="hint">Nothing is blocked or hidden on these sites or their subdomains.</p>
+      <p class="hint">Nothing is blocked or hidden on these sites or their subdomains. Sites marked Hiding off still block requests.</p>
       <ul id="off-sites" class="rules" aria-labelledby="off-title"></ul></div>
     <div class="rule-list"><h3 id="allowed-title">Allowed servers</h3>
       <p class="hint">These load even though your lists block them.</p>

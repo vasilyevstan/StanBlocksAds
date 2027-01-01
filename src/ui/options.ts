@@ -1,5 +1,5 @@
 import { convertFilters, domain, type NetworkRule } from "../shared/filters.js";
-import { domainMatches, getSettings, pausedEntry, protection, saveSettings, type CustomCosmetic, type Preset, type Settings } from "../shared/settings.js";
+import { domainMatches, getSettings, pausedEntry, pauseTime, protection, ruleLimits, saveSettings, type CustomCosmetic, type Preset, type Settings } from "../shared/settings.js";
 import { listURL, sources, subscriptionURL } from "../shared/sources.js";
 import { youtubeHosts } from "../shared/youtube.js";
 import { addLine, allowLine, blockingRule, blockLine, hostFromInput, insertLine, lineIndex, readRules, removeLine, type RuleItem } from "../shared/my-rules.js";
@@ -139,7 +139,7 @@ function renderProtection(): void {
     const toggle = control("automatic");
     toggle.disabled = true;
     try {
-      if (toggle.checked) await grantLists(settings);
+      if (toggle.checked && !await grantLists(settings)) throw new Error("List access was not granted.");
       const current = await getSettings();
       current.controls.automatic = toggle.checked;
       await save(current);
@@ -165,7 +165,7 @@ $("editor-box").addEventListener("input", (event) => {
 // --- My rules ------------------------------------------------------------------
 
 const topDomains = Boolean(chrome.declarativeNetRequest.RuleConditionKeys?.TOP_DOMAINS);
-const rulesKeys = ["customFilters", "ruleLabels", "disabledFilters", "onlySites", "customCosmetic", "importedCosmetic", "pausedSites"] as const;
+const rulesKeys = ["customFilters", "ruleLabels", "disabledFilters", "onlySites", "customCosmetic", "importedCosmetic", "pausedSites", "pauseExpires"] as const;
 function adopt(latest: Settings) {
   Object.assign(settings, Object.fromEntries(rulesKeys.map((key) => [key, latest[key]])), { revision: latest.revision });
 }
@@ -357,14 +357,16 @@ function restoreLine(line: string, at: number) {
   (value) => insertLine(value, line, at));
 }
 const putAt = <T>(list: T[], item: T, at: number) => at < 0 ? [...list, item] : [...list.slice(0, at), item, ...list.slice(at)];
-async function setPaused(site: string, paused: boolean, at = -1) {
+async function setPaused(site: string, paused: boolean, at = -1, until?: number) {
   if (!paused) {
     const result = await chrome.runtime.sendMessage({ type: "RESUME_SITE", site });
     if (!result?.ok) throw new Error(result?.error ?? "Could not change this site.");
     adopt(await getSettings());
     return renderRules();
   }
-  await changeRules((s) => ({ ...s, pausedSites: s.pausedSites.includes(site) ? s.pausedSites : putAt(s.pausedSites, site, at) }));
+  if (until !== undefined && until <= Date.now()) throw new Error(`The pause on ${site} has already ended.`);
+  await changeRules((s) => ({ ...s, pausedSites: s.pausedSites.includes(site) ? s.pausedSites : putAt(s.pausedSites, site, at),
+    pauseExpires: until === undefined || s.pausedSites.includes(site) ? s.pauseExpires : { ...s.pauseExpires, [site]: until } }));
 }
 
 function selectLine(line: string) {
@@ -387,17 +389,23 @@ function renderMyRules() {
 
   renderList("off-sites", [
     ...[...settings.pausedSites].reverse().map((site): Row => ({
-      key: `paused:${site}`, parts: [[site], " · Turned off from the shield"], label: site,
-      action: "Turn blocking back on", run: async () => {
+      key: `paused:${site}`, label: site, action: "Turn blocking back on",
+      parts: [[site], settings.pauseExpires[site] ? ` · Turned off until ${pauseTime(settings.pauseExpires[site])}` : " · Turned off from the shield"],
+      run: async () => {
         const at = settings.pausedSites.indexOf(site);
+        const until = settings.pauseExpires[site];
         await setPaused(site, false);
-        return { text: `Blocking is on again for ${site}. Reload its open pages to see it.`, undo: () => setPaused(site, true, at) };
+        return { text: `Blocking is on again for ${site}. Reload its open pages to see it.`, undo: () => setPaused(site, true, at, until) };
       },
     })),
     ...items.flatMap((item) => item.kind === "off" || item.kind === "off-page" ? [lineRow(item, {
       parts: item.kind === "off" ? [[item.site], " · Turned off by a rule"] : [[item.url], " · This page only"],
       label: item.kind === "off" ? item.site : item.url, action: "Turn blocking back on",
       run: () => removeRow(item.line, `Blocking is on again for ${item.kind === "off" ? item.site : item.url}. Reload its open pages to see it.`),
+    })] : []),
+    ...items.flatMap((item) => item.kind === "hiding-off" ? [lineRow(item, {
+      parts: [[item.site], " · Hiding off, blocking on"], label: item.site, action: "Turn hiding back on",
+      run: () => removeRow(item.line, `Filter lists hide sections on ${item.site} again. Reload its open pages to see it.`),
     })] : []),
   ], "Blocking is on everywhere. To turn it off for one site, open it, click the shield and use the switch.");
 
@@ -469,7 +477,29 @@ function renderMyRules() {
   $("other-text").textContent = `${others === 1 ? "1 more rule is" : `${others} more rules are`} written in filter syntax and active.`;
   showDraftState();
   renderAdded();
+  filterRules();
 }
+
+// Search My rules by what each row says and its rule text; Undo rows always stay.
+function filterRules() {
+  const ruleLists = ["off-sites", "allowed", "blocked-by-you", "hidden-sections", "shown"];
+  const query = control("rule-search").value.trim().toLowerCase();
+  const rows = ruleLists.flatMap((id) => [...$(id).querySelectorAll<HTMLLIElement>("li.rule:not(.done)")]);
+  $("rule-search-box").hidden = rows.length < 6 && !query;
+  for (const id of ruleLists) {
+    const list = $(id);
+    list.querySelector("li.no-match")?.remove();
+    const items = [...list.querySelectorAll<HTMLLIElement>("li.rule:not(.done)")];
+    for (const item of items) item.hidden = Boolean(query) && !item.firstElementChild?.textContent?.toLowerCase().includes(query);
+    if (query && items.length && items.every((item) => item.hidden) && !list.querySelector("li.done")) {
+      const none = document.createElement("li");
+      none.className = "empty no-match";
+      none.textContent = "No rules match.";
+      list.append(none);
+    }
+  }
+}
+control("rule-search").addEventListener("input", filterRules);
 function hideOf(line: string): CustomCosmetic | undefined {
   const [item] = readRules(line);
   return item?.kind === "hide" ? { hostname: item.site, selector: item.selector } : undefined;
@@ -981,10 +1011,10 @@ const catalog = $<HTMLSelectElement>("catalog");
 const report = fetch("report.json").then((r): Promise<{
   generatedAt: string; lists: { id: string; title: string; networkBuilt: number; cosmeticsParsed: number }[];
 }> => r.json());
-async function grantLists(current: Settings, url?: string) {
+async function grantLists(current: Settings, url?: string): Promise<boolean> {
   const urls = url ? [url] : [...Object.keys(current.lists).map((id) => sources[id][1]), ...current.subscriptions.map(listURL)];
   const origins = [...new Set(urls.map((value) => `https://${new URL(value).hostname}/*`))];
-  if (!await chrome.permissions.request({ origins })) throw new Error("List access was not granted.");
+  return chrome.permissions.request({ origins });
 }
 async function renderLists() {
   const build = await report;
@@ -1038,20 +1068,44 @@ async function renderLists() {
   }
   for (const s of settings.subscriptions) row(s.id, s.url, s.network, s.cosmetic, s.updated, true, s.skipped);
   $("totals").textContent = `${total.toLocaleString()} network rules in active lists. These include exceptions, not just blocks.`;
+  await showRuleSpace();
   summary();
 }
+// What this extension adds to Chrome's rule space, as last applied. Session storage is empty after the extension
+// is turned off and on again; then read the rules once.
+async function showRuleSpace() {
+  const stored: { ruleSpace?: { dynamic: number; regex: number } } = await chrome.storage.session.get("ruleSpace").catch(() => ({}));
+  let { ruleSpace } = stored;
+  if (!ruleSpace) {
+    const rules = await chrome.declarativeNetRequest.getDynamicRules().catch(() => undefined);
+    if (rules) ruleSpace = { dynamic: rules.length, regex: rules.filter((rule) => rule.condition.regexFilter).length };
+  }
+  const space = $("rule-space");
+  space.hidden = !ruleSpace;
+  if (!ruleSpace) return;
+  const limits = ruleLimits();
+  space.textContent = `Chrome rule space: ${Number(ruleSpace.dynamic).toLocaleString()} of ${limits.dynamic.toLocaleString()} added rules, ` +
+    `${Number(ruleSpace.regex).toLocaleString()} of ${limits.regex.toLocaleString()} pattern rules.`;
+}
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "session" && changes.ruleSpace) void showRuleSpace();
+});
 async function changeList(action: string, id = "", input?: string) {
   const buttons = document.querySelectorAll<HTMLButtonElement>("#lists button");
   buttons.forEach((b) => b.disabled = true);
   status("list-status", action === "remove" ? "Removing list…" : "Downloading rules…");
   try {
     const url = input === undefined ? undefined : subscriptionURL(input);
-    if (action !== "remove") await grantLists(settings, url ?? sources[id]?.[1]);
+    // A refresh goes on without access: the lists Chrome can't reach are reported one by one.
+    if (action !== "remove" && !await grantLists(settings, url ?? sources[id]?.[1]) && action !== "refresh") {
+      throw new Error("List access was not granted.");
+    }
     const result = await chrome.runtime.sendMessage({ type: "SUBSCRIPTIONS", operation: action, id, url });
     if (!result?.ok) throw new Error(result?.error ?? "No response from Chrome.");
     settings.subscriptions = (await getSettings()).subscriptions;
     await renderLists();
-    status("list-status", "Lists applied. Reload open pages for cleanup changes.");
+    if (result.warning) status("list-status", `Lists applied. Not updated: ${result.warning}`, true);
+    else status("list-status", "Lists applied. Reload open pages for cleanup changes.");
   } catch (error) { status("list-status", errorText(error), true); }
   finally {
     buttons.forEach((b) => b.disabled = false);
@@ -1100,7 +1154,8 @@ void getSettings().then(async (value) => {
   renderAdded();
   await renderLists();
   const { listError } = await chrome.storage.local.get("listError");
-  if (typeof listError === "string") status("list-status", listError, true);
+  const problem = Array.isArray(listError) ? listError.map((failure: { message?: unknown }) => String(failure.message)).join(" ") : listError;
+  if (typeof problem === "string" && problem) status("list-status", `Last update: ${problem}`, true);
 }).catch((error: unknown) => status("scope", `Settings unavailable: ${errorText(error)}`, true));
 
 const links = document.querySelectorAll<HTMLAnchorElement>("nav a");

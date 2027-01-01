@@ -1,8 +1,8 @@
-import { convertFilters, networkPath, networkPathHelp } from "../shared/filters.js";
-import { domainMatches, getSettings, pausedEntry, saveSettings, siteExcluded, type Settings } from "../shared/settings.js";
+import { convertFilters, hidingOff, networkPath, networkPathHelp } from "../shared/filters.js";
+import { domainMatches, getSettings, pausedEntry, pauseTime, saveSettings, siteExcluded, type Settings } from "../shared/settings.js";
 import { countBlocks, sortBlocks, type BlockedHost, type BlockedSource, type Group, type HiddenSection, type ListInfo, type SortedBlocks } from "../shared/stats.js";
 import { blockedWhat, categoryPhrases, describeHost, groupByService, oftenNeeded, type Entities, type HostInfo } from "../shared/entities.js";
-import { addLine, hideSources, insertLine, lineIndex, readRules, removeLine, type RuleItem } from "../shared/my-rules.js";
+import { addLine, hideSources, hidingOffEntry, insertLine, lineIndex, readRules, removeLine, type RuleItem } from "../shared/my-rules.js";
 import { toolbarTitle } from "../shared/toolbar.js";
 import { tabChange } from "./tab-change.js";
 import { validUserSelector } from "./selectors.js";
@@ -114,14 +114,15 @@ function applyState(settings: Settings): void {
   const toggle = $("site-switch");
   toggle.setAttribute("aria-checked", String(!paused));
   toggle.toggleAttribute("disabled", paused && !entry);
+  const until = entry && settings.pauseExpires[entry] ? ` until ${pauseTime(settings.pauseExpires[entry])}` : "";
   if (!paused) {
     $("switch-label").textContent = "Blocking on this site";
     $("switch-note").textContent = "Pauses blocking and hiding here, then reloads the page.";
   } else if (entry === hostname) {
-    $("switch-label").textContent = "Paused on this site";
+    $("switch-label").textContent = `Paused on this site${until}`;
     $("switch-note").textContent = "Resumes blocking and hiding, then reloads the page.";
   } else if (entry) {
-    $("switch-label").textContent = `Paused on ${entry}`;
+    $("switch-label").textContent = `Paused on ${entry}${until}`;
     $("switch-note").textContent = `The pause covers ${entry} and its subdomains. Turning it on resumes all of them.`;
   } else {
     $("switch-label").textContent = "Skipped by My rules";
@@ -129,6 +130,20 @@ function applyState(settings: Settings): void {
   }
   $("pick").toggleAttribute("disabled", paused);
   $("stop-pick").toggleAttribute("disabled", paused);
+  // List hiding can be off here while blocking stays on; your own hides still apply.
+  const hidingEntry = hidingOffEntry(settings.customFilters, hostname);
+  // Other forms, such as @@$elemhide,domain=a|b, are changed in My rules.
+  const otherForm = !hidingEntry && hidingOff(convertFilters(settings.customFilters.split(/\r?\n/)
+    .filter((line) => /\$.*\b(?:elemhide|ehide)\b/i.test(line)).join("\n")).cosmetic, hostname) === "all";
+  $("site-options").hidden = paused;
+  $("hiding-box").hidden = !settings.features.cosmetic;
+  $<HTMLButtonElement>("pause-hour").disabled = false;
+  const hiding = $<HTMLInputElement>("hiding-switch");
+  hiding.checked = !hidingEntry && !otherForm;
+  hiding.disabled = otherForm;
+  $("hiding-label").textContent = otherForm ? "Hide sections from filter lists (off by a rule in My rules)"
+    : hidingEntry && hidingEntry.site !== hostname ? `Hide sections from filter lists (off on ${hidingEntry.site})`
+      : "Hide sections from filter lists";
   // While paused there is nothing to hide or block here; the switch explains the state.
   $("hide").hidden = paused;
   $("network").hidden = paused;
@@ -144,12 +159,28 @@ function applyState(settings: Settings): void {
   renderHidden();
 }
 
-$("site-switch").addEventListener("click", async () => {
+async function switchSite(button: HTMLElement, minutes?: number) {
   if (!ready()) return;
-  $("site-switch").setAttribute("disabled", "");
-  const response = await chrome.runtime.sendMessage({ type: "TOGGLE_SITE", tabId, url: page!.href });
+  button.setAttribute("disabled", "");
+  const response = await chrome.runtime.sendMessage({ type: "TOGGLE_SITE", tabId, url: page!.href, minutes });
   if (response?.error) {
-    $("site-switch").removeAttribute("disabled");
+    button.removeAttribute("disabled");
+    return showStatus(response.error, true);
+  }
+  await chrome.tabs.reload(tabId);
+  location.reload();
+}
+$("site-switch").addEventListener("click", () => void switchSite($("site-switch")));
+$("pause-hour").addEventListener("click", () => void switchSite($("pause-hour"), 60));
+
+$("hiding-switch").addEventListener("change", async () => {
+  if (!ready()) return;
+  const input = $<HTMLInputElement>("hiding-switch");
+  input.disabled = true;
+  const response = await chrome.runtime.sendMessage({ type: "TOGGLE_HIDING", tabId, url: page!.href });
+  if (response?.error) {
+    input.checked = !input.checked;
+    input.disabled = false;
     return showStatus(response.error, true);
   }
   await chrome.tabs.reload(tabId);
@@ -868,6 +899,7 @@ function connect(): void {
     }
     if (message.type === "REFRESH_COUNTS") {
       resetBreakdownRetries();
+      resetPageChecks(true);
       // The click already read this page's counts; read again only if that read is missing.
       void loadBlocks().then((checked) => { if (!checked) void showBreakdown(); });
       void loadHidden();

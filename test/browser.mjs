@@ -85,6 +85,7 @@ async function panelTools(profileDir, extId) {
     flat: !document.querySelector("#sources-box").hidden, note: document.querySelector("#count-note").textContent,
     switchLabel: document.querySelector("#switch-label").textContent,
     checked: document.querySelector("#site-switch").getAttribute("aria-checked"),
+    hiding: document.querySelector("#hiding-switch").checked, hidingShown: !document.querySelector("#site-options").hidden,
     refresh: Boolean(document.querySelector("#refresh-count")), keep: globalThis.__keep ?? null,
     status: document.querySelector("#status").textContent,
     seeBlocked: !document.querySelector("#see-blocked-box").hidden, reload: Boolean(document.querySelector("#reload-box:not([hidden])")),
@@ -389,8 +390,39 @@ try {
       await panel.screenshot({ path: resolve(`test-results/panel-overview-${name}.png`), fullPage: true });
     }
     await panel.close();
+    // Page check: the shield click's one-time access is enough, without a prompt. On another site without a click,
+    // the panel explains first and asks only on the next click; a new shield click resets that.
+    const sideReady = async () => {
+      const deadline = Date.now() + 10000;
+      while (await panelEval(`location.search === "" && !document.querySelector("#page-checks").hidden`, false) !== true &&
+        Date.now() < deadline) await delay(100);
+      // Count access requests and decline them; a cross-site navigation gives a fresh panel, so install again.
+      await panelEval(`globalThis.__requests = 0; chrome.permissions.request = async () => { globalThis.__requests++; return false; }; true`, false);
+    };
+    await sideReady();
+    assert.equal(await panelEval(`(() => {
+      document.querySelector("#page-checks > details").open = true;
+      document.querySelector("#check-page").click();
+      return document.querySelector("#page-check-result").textContent;
+    })()`), "Checking page references and password forms...", "the side panel (reloaded when the tab was focused again) runs the check");
+    await waitPanel((v) => v.checkText.startsWith("Checked at"), "page check with the shield click's access");
+    const requests = () => panelEval("globalThis.__requests", false);
+    const checkLabel = () => panelEval(`document.querySelector("#check-page").textContent`, false);
+    assert.equal(await requests(), 0, "no permission prompt after a shield click");
+    await site.goto(`http://othernews.test:${address.port}/`);
+    await waitPanel((v) => v.site === "othernews.test" && v.checkText === "", "another site without a shield click");
+    await sideReady();
+    await panelEval(`document.querySelector("#check-page").click()`);
+    await waitPanel((v) => v.checkText.startsWith("Chrome needs your permission"), "a check without access explains first");
+    assert.deepEqual([await checkLabel(), await requests()], ["Allow and check", 0]);
+    await panelEval(`document.querySelector("#check-page").click()`);
+    await waitPanel((v) => v.checkText.startsWith("Page access was not granted"), "declined access");
+    assert.equal(await requests(), 1, "the second click asks once");
+    await browserSession.send("Extensions.triggerAction", { id: new URL(worker.url()).host, targetId: target.targetId });
+    await waitPanel((v) => v.checkText === "", "a new shield click resets the request for access");
+    assert.equal(await checkLabel(), "Run check");
     await browserSession.detach();
-    console.log("PASS unmodified toolbar grant, real side panel, statistics and menu registration");
+    console.log("PASS unmodified toolbar grant, real side panel, statistics, menu registration and page check with one-time access");
   } finally {
     await restricted.close();
   }
@@ -906,6 +938,76 @@ try {
     await afterLoad(site, () => panelEval(`document.querySelector("#site-switch").click(), true`));
     await waitPanel((v) => v.checked === "true", "on again");
 
+    // Hiding off, blocking on: list hides stop on this site only; its requests stay blocked and your own hides stay.
+    const customFilters = () => setup.evaluate(async () => (await chrome.storage.local.get("settings")).settings.customFilters);
+    const saveOwnHides = (hides) => setup.evaluate(async (customCosmetic) => {
+      const { settings } = await chrome.runtime.sendMessage({ type: "GET_STATE" });
+      const response = await chrome.runtime.sendMessage({ type: "SAVE_SETTINGS", settings: { ...settings, customCosmetic } });
+      if (!response?.ok) throw new Error(response?.error);
+    }, hides);
+    const display = (target, selector) => target.locator(selector).evaluate((node) => getComputedStyle(node).display);
+    await saveOwnHides([{ hostname: "othernews.test", selector: ".sba-e2e-target" }]);
+    await afterLoad(site, () => site.reload());
+    await site.waitForFunction(() => getComputedStyle(document.querySelector(".sba-e2e-target")).display === "none" &&
+      getComputedStyle(document.querySelector(".ad-slot")).display === "none");
+    await waitPanel((v) => v.hidingShown && v.hiding, "hiding switch shown and on");
+    await afterLoad(site, () => panelEval(`document.querySelector("#hiding-switch").click(), true`));
+    await site.waitForFunction(() => getComputedStyle(document.querySelector(".ad-slot")).display !== "none");
+    assert.equal(await display(site, ".sba-e2e-target"), "none", "your own hide stays with list hiding off");
+    assert.equal(await loaded(site), false, "requests stay blocked with list hiding off");
+    assert.match(await customFilters(), /\n@@\|\|othernews\.test\^\$elemhide$/);
+    await setup.waitForFunction(() => document.querySelector("#off-sites").textContent.includes("othernews.test · Hiding off, blocking on"));
+    await afterLoad(other, () => other.reload());
+    await other.waitForFunction(() => getComputedStyle(document.querySelector(".ad-slot")).display === "none");
+    await waitPanel((v) => v.hidingShown && !v.hiding, "panel shows list hiding off");
+    await afterLoad(site, () => panelEval(`document.querySelector("#hiding-switch").click(), true`));
+    await site.waitForFunction(() => getComputedStyle(document.querySelector(".ad-slot")).display === "none");
+    assert.doesNotMatch(await customFilters(), /elemhide/);
+    // Another form of the rule is changed in My rules: the switch shows hiding off and can't remove that rule.
+    const saveFilters = (text) => setup.evaluate(async (filters) => {
+      const { settings } = await chrome.runtime.sendMessage({ type: "GET_STATE" });
+      const response = await chrome.runtime.sendMessage({ type: "SAVE_SETTINGS", settings: { ...settings, customFilters: filters } });
+      if (!response?.ok) throw new Error(response?.error);
+    }, text);
+    const filtersBefore = await customFilters();
+    await saveFilters(`${filtersBefore}\n@@$elemhide,domain=othernews.test`);
+    await waitPanel((v) => v.hidingShown && !v.hiding, "panel shows hiding off by another rule form");
+    assert.deepEqual(await panelEval(`[document.querySelector("#hiding-switch").disabled, document.querySelector("#hiding-label").textContent]`),
+      [true, "Hide sections from filter lists (off by a rule in My rules)"]);
+    await saveFilters(filtersBefore);
+    await waitPanel((v) => v.hidingShown && v.hiding, "switch on again without that rule");
+    await saveOwnHides([]);
+    await afterLoad(site, () => site.reload());
+
+    // Pause 1 hour: the switch says until when, Settings lists it and one alarm ends it without a click.
+    const pauseState = () => setup.evaluate(async () => {
+      const { settings } = await chrome.storage.local.get("settings");
+      return { sites: settings.pausedSites, expires: settings.pauseExpires };
+    });
+    await afterLoad(site, () => panelEval(`document.querySelector("#pause-hour").click(), true`));
+    await waitPanel((v) => v.checked === "false" && /^Paused on this site until \d/.test(v.switchLabel), "timed pause");
+    const timed = await pauseState();
+    assert.deepEqual(timed.sites, ["othernews.test"]);
+    const until = timed.expires["othernews.test"];
+    assert.ok(Math.abs(until - Date.now() - 3600_000) < 60_000, "the pause ends in an hour");
+    assert.ok(Math.abs(await worker.evaluate(async () => (await chrome.alarms.get("resume-sites"))?.scheduledTime) - until) < 1000);
+    // Pause 1 hour from a panel that hadn't seen this pause keeps the pause as it is.
+    assert.deepEqual(await setup.evaluate(([tabId, url]) => chrome.runtime.sendMessage({ type: "TOGGLE_SITE", tabId, url, minutes: 60 }),
+      [siteTab, site.url()]), { paused: true });
+    assert.deepEqual(await pauseState(), timed, "a second timed pause changes nothing");
+    await setup.waitForFunction(() => document.querySelector("#off-sites").textContent.startsWith("othernews.test · Turned off until"));
+    await setup.evaluate(async () => {
+      const { settings } = await chrome.runtime.sendMessage({ type: "GET_STATE" });
+      const response = await chrome.runtime.sendMessage({ type: "SAVE_SETTINGS",
+        settings: { ...settings, pauseExpires: { "othernews.test": Date.now() - 1 } } });
+      if (!response?.ok) throw new Error(response?.error);
+    });
+    await waitPanel((v) => v.checked === "true", "an ended pause resumes by itself");
+    assert.deepEqual(await pauseState(), { sites: [], expires: {} });
+    assert.equal(await worker.evaluate(() => chrome.alarms.get("resume-sites")), undefined);
+    await afterLoad(site, () => site.reload());
+    assert.equal(await loaded(site), false, "blocking is back after the pause ends");
+
     // Hidden on this page: a list's hide can be peeked at, shown again and hidden again without a reload.
     const slot = () => site.locator(".ad-slot").evaluate((node) => getComputedStyle(node).display);
     await site.waitForFunction(() => getComputedStyle(document.querySelector(".ad-slot")).display === "none");
@@ -1105,6 +1207,21 @@ try {
   await saveOptions();
   await extensionPage.waitForFunction(async () => (await chrome.declarativeNetRequest.getEnabledRulesets()).includes("notifications"));
   assert.match((await noticeList()).row, /^Fanboy’s NotificationsOn · /);
+  // Sources and rule counts: the rule space in use, as Chrome counts it, against Chrome's own limits.
+  const ruleSpaceShown = () => extensionPage.waitForFunction(async () => {
+    const rules = await chrome.declarativeNetRequest.getDynamicRules();
+    const regex = rules.filter((rule) => rule.condition.regexFilter).length;
+    const space = document.querySelector("#rule-space");
+    return !space.hidden && space.textContent === `Chrome rule space: ${rules.length.toLocaleString()} of 30,000 added rules, ` +
+      `${regex.toLocaleString()} of 1,000 pattern rules.`;
+  });
+  await ruleSpaceShown();
+  // Turning the extension off and on empties session storage: Settings then reads the rules once.
+  await extensionPage.evaluate(() => {
+    document.querySelector("#rule-space").textContent = "";
+    return chrome.storage.session.remove("ruleSpace");
+  });
+  await ruleSpaceShown();
   await notices.close();
   await page.goto(origin);
   await extensionPage.waitForFunction(async () => {
@@ -1307,6 +1424,30 @@ try {
   assert.equal(await savedFilters(), "||popads.test^");
   await extensionPage.getByRole("button", { name: "Undo: Added: Blocked everywhere: popads.test." }).click();
   await extensionPage.waitForFunction(async () => (await chrome.storage.local.get("settings")).settings.customFilters === "");
+  // Find a rule: shown with 6 or more rules; matches what a row says or its rule text; an emptied list says so.
+  const saveRuleText = (customFilters) => extensionPage.evaluate(async (customFilters) => {
+    // The Undo just above may still be saving; retry on a revision conflict.
+    for (let attempt = 0; ; attempt++) {
+      const { settings } = await chrome.runtime.sendMessage({ type: "GET_STATE" });
+      const response = await chrome.runtime.sendMessage({ type: "SAVE_SETTINGS", settings: { ...settings, customFilters } });
+      if (response?.ok) return;
+      if (attempt > 10) throw new Error(response?.error);
+      await new Promise((done) => setTimeout(done, 200));
+    }
+  }, customFilters);
+  const shownRules = () => extensionPage.evaluate(() => [...document.querySelectorAll("#customize .rules li:not([hidden])")]
+    .filter((li) => li.matches(".rule, .no-match")).map((li) => `${li.closest("ul").id}: ${li.querySelector("p")?.textContent ?? li.textContent}`));
+  await saveRuleText(["||one.test^", "||two.test^", "||three.test^", "@@||cdn.test^$domain=news.test", "news.test##.promo", "@@||off.test^$document"].join("\n"));
+  await extensionPage.locator("#rule-search").waitFor();
+  await extensionPage.fill("#rule-search", "TWO");
+  assert.deepEqual(await shownRules(), ["off-sites: No rules match.", "allowed: No rules match.", "blocked-by-you: Blocked everywhere: two.test",
+    "hidden-sections: No rules match."]);
+  await extensionPage.fill("#rule-search", "$domain=");
+  assert.deepEqual((await shownRules()).filter((row) => !row.endsWith("No rules match.")), ["allowed: Allowed on news.test: cdn.test (Example CDN)"]);
+  await extensionPage.fill("#rule-search", "");
+  assert.equal((await shownRules()).length, 6);
+  await saveRuleText("");
+  await extensionPage.locator("#rule-search-box").waitFor({ state: "hidden" });
   await extensionPage.check('#mode input[value="advanced"]');
 
   const secondTab = await context.newPage();
