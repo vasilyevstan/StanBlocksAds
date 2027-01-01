@@ -1,4 +1,4 @@
-import { domainMatches, getSettings, pausedEntry, siteExcluded, type Settings } from "../shared/settings.js";
+import { domainMatches, getSettings, pauseDeadlines, pausedEntry, siteExcluded, type Settings } from "../shared/settings.js";
 import { youtubeHosts } from "../shared/youtube.js";
 import { convertFilters, cosmeticsForHost, hidingOff, indexCosmetics, networkPath, networkPathHelp, type CosmeticRule, type NetworkRule } from "../shared/filters.js";
 import { core, pruneLists, readLists, updateSubscriptions, type ListFailure } from "./subscriptions.js";
@@ -151,6 +151,7 @@ async function applyLists(settings: Settings): Promise<void> {
   await chrome.action.setBadgeBackgroundColor({ color: "#2453cc" });
   if (!settings.controls.automatic) await chrome.alarms.clear("refresh");
   else if (!await chrome.alarms.get("refresh")) await chrome.alarms.create("refresh", { periodInMinutes: 1440 });
+  await syncResumeAlarm(settings);
   extraIndex = undefined;
   if (!settings.controls.distractions) noticeIndex = undefined;
   if (settings.controls.debug) console.info("Applied filtering:", enabled.length, "static lists,", addRules.length, "dynamic rules");
@@ -218,6 +219,8 @@ function scheduleApplyLists(change?: Change, prune = false): Promise<void> {
     // A label names a rule line in My rules, so it goes when its line goes, whichever window removed it.
     const present = new Set(next.customFilters.split(/\r?\n/).map((line) => line.trim()));
     next.ruleLabels = Object.fromEntries(Object.entries(next.ruleLabels ?? {}).filter(([line]) => present.has(line)));
+    // A pause's deadline goes with the pause, whichever window resumed it.
+    next.pauseExpires = Object.fromEntries(Object.entries(next.pauseExpires ?? {}).filter(([site]) => next.pausedSites.includes(site)));
     try {
       await syncMenu(next.controls.contextMenu);
       await applyLists(next);
@@ -375,7 +378,32 @@ async function subscriptions(operation: "refresh" | "add" | "remove", id = "", i
 }
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "refresh") void subscriptions("refresh").catch(() => console.error("List refresh failed. See Settings."));
+  if (alarm.name === "resume-sites") {
+    void resumeEnded().catch((error: unknown) => {
+      console.error("Could not end a timed pause; trying again in 5 minutes:", error);
+      void chrome.alarms.create("resume-sites", { when: Date.now() + 5 * 60_000 });
+    });
+  }
 });
+
+// One alarm for the earliest timed pause; a pause that already ended is resumed right away.
+async function syncResumeAlarm(settings: Settings) {
+  const { ended, next } = pauseDeadlines(settings, Date.now());
+  const when = ended.length ? Date.now() : next;
+  if (when === undefined) await chrome.alarms.clear("resume-sites");
+  else await chrome.alarms.create("resume-sites", { when: Math.max(when, Date.now() + 1000) });
+}
+async function resumeEnded() {
+  const current = await getSettings();
+  if (!pauseDeadlines(current, Date.now()).ended.length) return syncResumeAlarm(current);
+  let ended: string[] = [];
+  await scheduleApplyLists(async (latest) => {
+    const deadlines = pauseDeadlines(latest, Date.now());
+    ended = deadlines.ended;
+    return { ...latest, pausedSites: latest.pausedSites.filter((site) => !ended.includes(site)), pauseExpires: deadlines.pauseExpires };
+  });
+  for (const site of ended) await refreshTitles(site);
+}
 
 const editors = new Map<number, chrome.runtime.Port>();
 // Panel actions waiting for the panel of that tab to connect.
@@ -454,9 +482,10 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   checkDuringClick(tabId);
 });
 
-// Toggle the stored pause that covers the tab's top-level site, never a frame's origin.
-async function toggleSite(tabId: number, expectedUrl?: string): Promise<boolean> {
+// Toggle the stored pause that covers the tab's top-level site, never a frame's origin. `minutes` pauses for a while.
+async function toggleSite(tabId: number, expectedUrl?: string, minutes?: number): Promise<boolean> {
   if (!Number.isInteger(tabId) || tabId < 0) throw new Error("This page is still loading. Try again in a moment.");
+  if (minutes !== undefined && !(Number.isInteger(minutes) && minutes > 0 && minutes <= 1440)) throw new Error("Choose how long to pause.");
   const tab = await chrome.tabs.get(tabId);
   if (!tab.url || !/^https?:/.test(tab.url)) throw new Error("Open a regular web page first.");
   const hostname = new URL(tab.url).hostname;
@@ -468,7 +497,9 @@ async function toggleSite(tabId: number, expectedUrl?: string): Promise<boolean>
     const entry = pausedEntry(current, hostname);
     paused = !entry;
     site = entry ?? hostname;
-    return { ...current, pausedSites: entry
+    const { [hostname]: _, ...pauseExpires } = current.pauseExpires;
+    if (!entry && minutes) pauseExpires[hostname] = Date.now() + minutes * 60_000;
+    return { ...current, pauseExpires, pausedSites: entry
       ? current.pausedSites.filter((site) => site !== entry) : [...current.pausedSites, hostname] };
   });
   await refreshTitles(site);
@@ -699,7 +730,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (message.type === "TOGGLE_SITE") {
-    void toggleSite(message.tabId, message.url).then((paused) => sendResponse({ paused }))
+    void toggleSite(message.tabId, message.url, message.minutes).then((paused) => sendResponse({ paused }))
       .catch((error: unknown) => sendResponse({ error: errorText(error) }));
     return true;
   }

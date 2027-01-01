@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_SETTINGS, getSettings, pausedEntry, protection, siteExcluded } from "../../src/shared/settings.js";
+import { DEFAULT_SETTINGS, getSettings, pauseDeadlines, pausedEntry, protection, siteExcluded } from "../../src/shared/settings.js";
 import { blockedHosts, completeLog, recordBlock, type BlockLog } from "../../src/shared/stats.js";
 import { blockedWhat, compactTrackerDb, describeHost, groupByService } from "../../src/shared/entities.js";
 import { addLine, blockingRule, hideSources, hidingOffEntry, hostFromInput, insertLine, readRules, removeLine } from "../../src/shared/my-rules.js";
@@ -340,6 +340,15 @@ describe("site pause", () => {
     expect(pausedEntry(settings, "other.news.test")).toBe("news.test");
     expect(pausedEntry(settings, "fakenews.test")).toBeUndefined();
     expect(toolbarTitle(new URL("https://news.test/"), settings)).toContain("Paused on this site");
+  });
+
+  it("ends only timed pauses that are due, keeps the earliest future one for the alarm and drops deadlines of resumed sites", () => {
+    const settings = { pausedSites: ["a.test", "b.test", "c.test", "d.test"],
+      pauseExpires: { "a.test": 1000, "b.test": 3000, "c.test": 2000, "gone.test": 500 } };
+    expect(pauseDeadlines(settings, 1000)).toEqual({ ended: ["a.test"], pauseExpires: { "b.test": 3000, "c.test": 2000 }, next: 2000 });
+    expect(pauseDeadlines(settings, 999).ended).toEqual([]);
+    expect(pauseDeadlines(settings, 5000)).toEqual({ ended: ["a.test", "b.test", "c.test"], pauseExpires: {}, next: undefined });
+    expect(pauseDeadlines({ pausedSites: ["d.test"], pauseExpires: {} }, 5000)).toEqual({ ended: [], pauseExpires: {}, next: undefined });
   });
 });
 

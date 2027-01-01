@@ -935,6 +935,31 @@ try {
     await saveOwnHides([]);
     await afterLoad(site, () => site.reload());
 
+    // Pause 1 hour: the switch says until when, Settings lists it and one alarm ends it without a click.
+    const pauseState = () => setup.evaluate(async () => {
+      const { settings } = await chrome.storage.local.get("settings");
+      return { sites: settings.pausedSites, expires: settings.pauseExpires };
+    });
+    await afterLoad(site, () => panelEval(`document.querySelector("#pause-hour").click(), true`));
+    await waitPanel((v) => v.checked === "false" && /^Paused on this site until \d/.test(v.switchLabel), "timed pause");
+    const timed = await pauseState();
+    assert.deepEqual(timed.sites, ["othernews.test"]);
+    const until = timed.expires["othernews.test"];
+    assert.ok(Math.abs(until - Date.now() - 3600_000) < 60_000, "the pause ends in an hour");
+    assert.ok(Math.abs(await worker.evaluate(async () => (await chrome.alarms.get("resume-sites"))?.scheduledTime) - until) < 1000);
+    await setup.waitForFunction(() => document.querySelector("#off-sites").textContent.startsWith("othernews.test · Turned off until"));
+    await setup.evaluate(async () => {
+      const { settings } = await chrome.runtime.sendMessage({ type: "GET_STATE" });
+      const response = await chrome.runtime.sendMessage({ type: "SAVE_SETTINGS",
+        settings: { ...settings, pauseExpires: { "othernews.test": Date.now() - 1 } } });
+      if (!response?.ok) throw new Error(response?.error);
+    });
+    await waitPanel((v) => v.checked === "true", "an ended pause resumes by itself");
+    assert.deepEqual(await pauseState(), { sites: [], expires: {} });
+    assert.equal(await worker.evaluate(() => chrome.alarms.get("resume-sites")), undefined);
+    await afterLoad(site, () => site.reload());
+    assert.equal(await loaded(site), false, "blocking is back after the pause ends");
+
     // Hidden on this page: a list's hide can be peeked at, shown again and hidden again without a reload.
     const slot = () => site.locator(".ad-slot").evaluate((node) => getComputedStyle(node).display);
     await site.waitForFunction(() => getComputedStyle(document.querySelector(".ad-slot")).display === "none");

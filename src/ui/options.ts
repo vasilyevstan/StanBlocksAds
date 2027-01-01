@@ -1,5 +1,5 @@
 import { convertFilters, domain, type NetworkRule } from "../shared/filters.js";
-import { domainMatches, getSettings, pausedEntry, protection, saveSettings, type CustomCosmetic, type Preset, type Settings } from "../shared/settings.js";
+import { domainMatches, getSettings, pausedEntry, pauseTime, protection, saveSettings, type CustomCosmetic, type Preset, type Settings } from "../shared/settings.js";
 import { listURL, sources, subscriptionURL } from "../shared/sources.js";
 import { youtubeHosts } from "../shared/youtube.js";
 import { addLine, allowLine, blockingRule, blockLine, hostFromInput, insertLine, lineIndex, readRules, removeLine, type RuleItem } from "../shared/my-rules.js";
@@ -165,7 +165,7 @@ $("editor-box").addEventListener("input", (event) => {
 // --- My rules ------------------------------------------------------------------
 
 const topDomains = Boolean(chrome.declarativeNetRequest.RuleConditionKeys?.TOP_DOMAINS);
-const rulesKeys = ["customFilters", "ruleLabels", "disabledFilters", "onlySites", "customCosmetic", "importedCosmetic", "pausedSites"] as const;
+const rulesKeys = ["customFilters", "ruleLabels", "disabledFilters", "onlySites", "customCosmetic", "importedCosmetic", "pausedSites", "pauseExpires"] as const;
 function adopt(latest: Settings) {
   Object.assign(settings, Object.fromEntries(rulesKeys.map((key) => [key, latest[key]])), { revision: latest.revision });
 }
@@ -357,14 +357,16 @@ function restoreLine(line: string, at: number) {
   (value) => insertLine(value, line, at));
 }
 const putAt = <T>(list: T[], item: T, at: number) => at < 0 ? [...list, item] : [...list.slice(0, at), item, ...list.slice(at)];
-async function setPaused(site: string, paused: boolean, at = -1) {
+async function setPaused(site: string, paused: boolean, at = -1, until?: number) {
   if (!paused) {
     const result = await chrome.runtime.sendMessage({ type: "RESUME_SITE", site });
     if (!result?.ok) throw new Error(result?.error ?? "Could not change this site.");
     adopt(await getSettings());
     return renderRules();
   }
-  await changeRules((s) => ({ ...s, pausedSites: s.pausedSites.includes(site) ? s.pausedSites : putAt(s.pausedSites, site, at) }));
+  if (until !== undefined && until <= Date.now()) throw new Error(`The pause on ${site} has already ended.`);
+  await changeRules((s) => ({ ...s, pausedSites: s.pausedSites.includes(site) ? s.pausedSites : putAt(s.pausedSites, site, at),
+    pauseExpires: until === undefined || s.pausedSites.includes(site) ? s.pauseExpires : { ...s.pauseExpires, [site]: until } }));
 }
 
 function selectLine(line: string) {
@@ -387,11 +389,13 @@ function renderMyRules() {
 
   renderList("off-sites", [
     ...[...settings.pausedSites].reverse().map((site): Row => ({
-      key: `paused:${site}`, parts: [[site], " · Turned off from the shield"], label: site,
-      action: "Turn blocking back on", run: async () => {
+      key: `paused:${site}`, label: site, action: "Turn blocking back on",
+      parts: [[site], settings.pauseExpires[site] ? ` · Turned off until ${pauseTime(settings.pauseExpires[site])}` : " · Turned off from the shield"],
+      run: async () => {
         const at = settings.pausedSites.indexOf(site);
+        const until = settings.pauseExpires[site];
         await setPaused(site, false);
-        return { text: `Blocking is on again for ${site}. Reload its open pages to see it.`, undo: () => setPaused(site, true, at) };
+        return { text: `Blocking is on again for ${site}. Reload its open pages to see it.`, undo: () => setPaused(site, true, at, until) };
       },
     })),
     ...items.flatMap((item) => item.kind === "off" || item.kind === "off-page" ? [lineRow(item, {
