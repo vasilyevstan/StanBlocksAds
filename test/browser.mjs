@@ -1399,6 +1399,30 @@ try {
   assert.equal(await savedFilters(), "||popads.test^");
   await extensionPage.getByRole("button", { name: "Undo: Added: Blocked everywhere: popads.test." }).click();
   await extensionPage.waitForFunction(async () => (await chrome.storage.local.get("settings")).settings.customFilters === "");
+  // Find a rule: shown with 6 or more rules; matches what a row says or its rule text; an emptied list says so.
+  const saveRuleText = (customFilters) => extensionPage.evaluate(async (customFilters) => {
+    // The Undo just above may still be saving; retry on a revision conflict.
+    for (let attempt = 0; ; attempt++) {
+      const { settings } = await chrome.runtime.sendMessage({ type: "GET_STATE" });
+      const response = await chrome.runtime.sendMessage({ type: "SAVE_SETTINGS", settings: { ...settings, customFilters } });
+      if (response?.ok) return;
+      if (attempt > 10) throw new Error(response?.error);
+      await new Promise((done) => setTimeout(done, 200));
+    }
+  }, customFilters);
+  const shownRules = () => extensionPage.evaluate(() => [...document.querySelectorAll("#customize .rules li:not([hidden])")]
+    .filter((li) => li.matches(".rule, .no-match")).map((li) => `${li.closest("ul").id}: ${li.querySelector("p")?.textContent ?? li.textContent}`));
+  await saveRuleText(["||one.test^", "||two.test^", "||three.test^", "@@||cdn.test^$domain=news.test", "news.test##.promo", "@@||off.test^$document"].join("\n"));
+  await extensionPage.locator("#rule-search").waitFor();
+  await extensionPage.fill("#rule-search", "TWO");
+  assert.deepEqual(await shownRules(), ["off-sites: No rules match.", "allowed: No rules match.", "blocked-by-you: Blocked everywhere: two.test",
+    "hidden-sections: No rules match."]);
+  await extensionPage.fill("#rule-search", "$domain=");
+  assert.deepEqual((await shownRules()).filter((row) => !row.endsWith("No rules match.")), ["allowed: Allowed on news.test: cdn.test (Example CDN)"]);
+  await extensionPage.fill("#rule-search", "");
+  assert.equal((await shownRules()).length, 6);
+  await saveRuleText("");
+  await extensionPage.locator("#rule-search-box").waitFor({ state: "hidden" });
   await extensionPage.check('#mode input[value="advanced"]');
 
   const secondTab = await context.newPage();

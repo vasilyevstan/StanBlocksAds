@@ -477,7 +477,29 @@ function renderMyRules() {
   $("other-text").textContent = `${others === 1 ? "1 more rule is" : `${others} more rules are`} written in filter syntax and active.`;
   showDraftState();
   renderAdded();
+  filterRules();
 }
+
+// Search My rules by what each row says and its rule text; Undo rows always stay.
+function filterRules() {
+  const ruleLists = ["off-sites", "allowed", "blocked-by-you", "hidden-sections", "shown"];
+  const query = control("rule-search").value.trim().toLowerCase();
+  const rows = ruleLists.flatMap((id) => [...$(id).querySelectorAll<HTMLLIElement>("li.rule:not(.done)")]);
+  $("rule-search-box").hidden = rows.length < 6 && !query;
+  for (const id of ruleLists) {
+    const list = $(id);
+    list.querySelector("li.no-match")?.remove();
+    const items = [...list.querySelectorAll<HTMLLIElement>("li.rule:not(.done)")];
+    for (const item of items) item.hidden = Boolean(query) && !item.firstElementChild?.textContent?.toLowerCase().includes(query);
+    if (query && items.length && items.every((item) => item.hidden) && !list.querySelector("li.done")) {
+      const none = document.createElement("li");
+      none.className = "empty no-match";
+      none.textContent = "No rules match.";
+      list.append(none);
+    }
+  }
+}
+control("rule-search").addEventListener("input", filterRules);
 function hideOf(line: string): CustomCosmetic | undefined {
   const [item] = readRules(line);
   return item?.kind === "hide" ? { hostname: item.site, selector: item.selector } : undefined;

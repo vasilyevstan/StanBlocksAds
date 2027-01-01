@@ -252,6 +252,8 @@ body[data-mode="simple"] [data-advanced], body[data-mode="advanced"] [data-simpl
 .rule button { min-height: 32px; padding: 5px 12px; }
 .rule.done p { font-style: italic; }
 .rules .empty { color: var(--muted); font-size: 14px; }
+.rule-search { margin-top: 18px; }
+.rule-search label { display: block; margin-bottom: 5px; }
 #add-done { border-top: 0; margin-top: 4px; }
 #add-done li { border-bottom: 0; padding: 4px 0; }
 #other-rules { margin-top: 18px; }
