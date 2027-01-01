@@ -895,6 +895,7 @@ function connect(): void {
     }
     if (message.type === "REFRESH_COUNTS") {
       resetBreakdownRetries();
+      resetPageChecks(true);
       // The click already read this page's counts; read again only if that read is missing.
       void loadBlocks().then((checked) => { if (!checked) void showBreakdown(); });
       void loadHidden();

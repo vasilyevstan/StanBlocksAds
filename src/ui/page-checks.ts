@@ -2,12 +2,18 @@ import { readLists } from "../background/subscriptions.js";
 import { collectPageSignals, matchThreatHosts, type PageSignals } from "../shared/page-checks.js";
 import { getSettings } from "../shared/settings.js";
 
-export function pageChecks(context: () => { tabId: number; url: string; generation: number } | undefined): () => void {
+export function pageChecks(context: () => { tabId: number; url: string; generation: number } | undefined): (accessOnly?: boolean) => void {
   const section = document.getElementById("page-checks")!;
   const button = document.getElementById("check-page") as HTMLButtonElement;
   const result = document.getElementById("page-check-result")!;
   const label = document.getElementById("page-check-state")!;
   let operation = 0;
+  // Chrome refused to read the page without access: the button asks for it first.
+  let needsAccess = false;
+  const setAccess = (needed: boolean) => {
+    needsAccess = needed;
+    button.textContent = needed ? "Allow and check" : "Run check";
+  };
   const paragraph = (text: string) => {
     const element = document.createElement("p");
     element.textContent = text;
@@ -53,9 +59,14 @@ export function pageChecks(context: () => { tabId: number; url: string; generati
     if (signals.limited) paragraph("Limited to 1,000 page references and 200 domains; some references were not checked.");
     result.classList.toggle("warning", warnings > 0);
   }
-  button.addEventListener("click", async () => {
+  button.addEventListener("click", () => {
     const target = context();
     if (!target) return;
+    const origins = [`${new URL(target.url).protocol}//${new URL(target.url).hostname}/*`];
+    // Only after Chrome refused: ask inside the click, since Chrome shows no prompt after an await.
+    void check(target, origins, needsAccess ? chrome.permissions.request({ origins }) : undefined);
+  });
+  async function check(target: { tabId: number; url: string; generation: number }, origins: string[], asked?: Promise<boolean>) {
     const own = ++operation;
     const current = () => own === operation && context()?.tabId === target.tabId &&
       context()?.generation === target.generation && context()?.url === target.url;
@@ -63,13 +74,26 @@ export function pageChecks(context: () => { tabId: number; url: string; generati
     result.classList.remove("warning");
     result.textContent = "Checking page references and password forms...";
     try {
-      const url = new URL(target.url);
-      if (!await chrome.permissions.request({ origins: [`${url.protocol}//${url.hostname}/*`] })) {
+      if (asked && !await asked) {
         if (current()) result.textContent = "Page access was not granted. No page check was completed.";
         return;
       }
+      if (asked) setAccess(false);
       if (!current()) return;
-      const [capture] = await chrome.scripting.executeScript({ target: { tabId: target.tabId, frameIds: [0] }, func: collectPageSignals });
+      // The shield click's one-time access (or site access) is usually enough.
+      const [capture] = await chrome.scripting.executeScript({ target: { tabId: target.tabId, frameIds: [0] }, func: collectPageSignals })
+        .catch(async (error: unknown) => {
+          if (!asked && /Cannot access contents|must request permission/i.test(error instanceof Error ? error.message : String(error)) &&
+              !await chrome.permissions.contains({ origins })) return [];
+          throw error;
+        });
+      if (!capture) {
+        if (current()) {
+          setAccess(true);
+          result.textContent = "Chrome needs your permission to read this page. Choose Allow and check.";
+        }
+        return;
+      }
       if (!capture.result || (await chrome.tabs.get(target.tabId)).url !== target.url) {
         if (current()) result.textContent = "The page changed. Run the check again.";
         return;
@@ -91,9 +115,18 @@ export function pageChecks(context: () => { tabId: number; url: string; generati
     } finally {
       if (current()) button.disabled = false;
     }
-  });
-  return () => {
+  }
+  return (accessOnly = false) => {
+    // A shield click gives one-time access again; a finished result stays.
+    if (accessOnly) {
+      if (needsAccess) {
+        setAccess(false);
+        result.replaceChildren();
+      }
+      return;
+    }
     operation++;
+    setAccess(false);
     section.hidden = !context();
     button.disabled = false;
     result.replaceChildren();

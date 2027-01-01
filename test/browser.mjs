@@ -390,8 +390,39 @@ try {
       await panel.screenshot({ path: resolve(`test-results/panel-overview-${name}.png`), fullPage: true });
     }
     await panel.close();
+    // Page check: the shield click's one-time access is enough, without a prompt. On another site without a click,
+    // the panel explains first and asks only on the next click; a new shield click resets that.
+    const sideReady = async () => {
+      const deadline = Date.now() + 10000;
+      while (await panelEval(`location.search === "" && !document.querySelector("#page-checks").hidden`, false) !== true &&
+        Date.now() < deadline) await delay(100);
+      // Count access requests and decline them; a cross-site navigation gives a fresh panel, so install again.
+      await panelEval(`globalThis.__requests = 0; chrome.permissions.request = async () => { globalThis.__requests++; return false; }; true`, false);
+    };
+    await sideReady();
+    assert.equal(await panelEval(`(() => {
+      document.querySelector("#page-checks > details").open = true;
+      document.querySelector("#check-page").click();
+      return document.querySelector("#page-check-result").textContent;
+    })()`), "Checking page references and password forms...", "the side panel (reloaded when the tab was focused again) runs the check");
+    await waitPanel((v) => v.checkText.startsWith("Checked at"), "page check with the shield click's access");
+    const requests = () => panelEval("globalThis.__requests", false);
+    const checkLabel = () => panelEval(`document.querySelector("#check-page").textContent`, false);
+    assert.equal(await requests(), 0, "no permission prompt after a shield click");
+    await site.goto(`http://othernews.test:${address.port}/`);
+    await waitPanel((v) => v.site === "othernews.test" && v.checkText === "", "another site without a shield click");
+    await sideReady();
+    await panelEval(`document.querySelector("#check-page").click()`);
+    await waitPanel((v) => v.checkText.startsWith("Chrome needs your permission"), "a check without access explains first");
+    assert.deepEqual([await checkLabel(), await requests()], ["Allow and check", 0]);
+    await panelEval(`document.querySelector("#check-page").click()`);
+    await waitPanel((v) => v.checkText.startsWith("Page access was not granted"), "declined access");
+    assert.equal(await requests(), 1, "the second click asks once");
+    await browserSession.send("Extensions.triggerAction", { id: new URL(worker.url()).host, targetId: target.targetId });
+    await waitPanel((v) => v.checkText === "", "a new shield click resets the request for access");
+    assert.equal(await checkLabel(), "Run check");
     await browserSession.detach();
-    console.log("PASS unmodified toolbar grant, real side panel, statistics and menu registration");
+    console.log("PASS unmodified toolbar grant, real side panel, statistics, menu registration and page check with one-time access");
   } finally {
     await restricted.close();
   }
