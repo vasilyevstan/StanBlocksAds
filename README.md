@@ -23,7 +23,7 @@ loaded unpacked. It does not use telemetry, remote code, or account sync.
 Use the extension only on devices and browsers where its installation is
 permitted. To update, run `npm run build` again and press **Reload** on the
 extension. The build needs an internet connection. `npm run package` creates
-`StanBlocksAds-1.5.6.zip` from the last public-list build. Extract it before
+`StanBlocksAds-1.6.0.zip` from the last public-list build. Extract it before
 loading on a second permitted computer. Keep the previous directory for
 rollback: replace the files in place and reload. Device settings stay local.
 The footer of the side panel and Settings shows the installed version and when
@@ -56,8 +56,14 @@ that copy was built (local time), so you can tell which copy is running.
   the panel, or right-click the page or the shield and choose **Pause on this
   site** / **Resume on this site**. A pause covers the site and its subdomains;
   when a parent domain's pause applies, the panel names it before resuming.
+  **Pause 1 hour** beside the switch turns blocking back on by itself; the
+  switch then reads "Paused on this site until HH:MM". Open pages keep their
+  state until reloaded. Under the switch, **Hide sections from filter lists**
+  turns list hiding off for the site while its requests stay blocked: it adds
+  `@@||site^$elemhide` to My rules and reloads the tab. Your own hides still apply.
   **My rules → Sites where blocking is off** lists every paused site with a
-  **Turn blocking back on** button.
+  **Turn blocking back on** button (timed pauses read "Turned off until
+  HH:MM"), and sites with hiding off with **Turn hiding back on**.
 - Block supported EasyList and EasyPrivacy network rules with Chrome's native
   `declarativeNetRequest`.
 - Hide supported EasyList and cookie-list cosmetic selectors where access was
@@ -92,7 +98,8 @@ that copy was built (local time), so you can tell which copy is running.
   Type a domain or paste a full link; the form says what the rule will do and
   refuses duplicates, including servers your lists already block. Advanced
   adds hiding a section, allowing one exact page and blocking addresses that
-  start with a prefix.
+  start with a prefix. With six or more rules, **Find a rule** filters every
+  list by its name and rule text.
 - In Advanced, the **Rule editor** takes Adblock Plus syntax: paste rules or add
   a file, **Check rules**, then **Save rules** (Undo restores the previous
   rules). **Edit as text** on a row selects its line. Use explicit sites
@@ -104,6 +111,9 @@ that copy was built (local time), so you can tell which copy is running.
   disabled rules.
   To filter only selected sites, enter domains under **Block only on selected
   sites**. This includes subdomains. An empty list restores global filtering.
+  `@@||site^$generichide` turns off the lists' generic hiding on a site, and
+  `$elemhide` all list hiding (also `@@$elemhide,domain=a|b`); requests stay
+  blocked and your own hides stay.
   Unsupported filters are reported by line.
   Custom rules, permissions and exceptions
   stay on the device and are never included in the repository or release zip.
@@ -149,8 +159,9 @@ that copy was built (local time), so you can tell which copy is running.
   checks use the HaGeZi list already enabled in **Extra filters**; otherwise
   the result explicitly says that domains were not checked. The check never
   reads field values or uploads page content, and does not run continuously.
-  If Chrome asks for access to this site, that permission stays granted until
-  you revoke it in Chrome's extension settings.
+  It uses the access Chrome gives with the click on the shield. When Chrome
+  needs more, the button reads **Allow and check** and asks first; that
+  access stays granted until you revoke it in Chrome's extension settings.
   Pages that were already open when StanBlocksAds was installed or updated have
   no counts or hidden list: the panel says **Reload to count this page**. On an
   update Chrome turns the bundled lists back to their defaults (ads and
@@ -182,7 +193,9 @@ frequently; filtering there is best-effort, and stream-inserted ads may remain.
 
 The included lists need no payment, account or extra download. **Extra filters**
 offers optional free lists. **Turn on** downloads and applies a list immediately.
-**Update now** refreshes enabled core lists and downloaded lists. Daily
+**Update now** refreshes enabled core lists and downloaded lists, each on its
+own: a list that fails to download keeps its saved copy and Settings names it
+("Not updated: …"), while the others still update. Daily
 refresh is opt-in. Unpacked installs still update manually. Use
 **Use bundled** to revert a core list or **Turn off** to remove an
 extra. Optional data comes directly from the selected publisher, not from
@@ -198,7 +211,8 @@ They import supported request and cosmetic exceptions, not whole-page
 allowances. The privacy variant is the publisher's selection, not a
 guarantee against tracking. Public lists are partial translations; skipped
 entries are reported. Core replacements and extra lists share Chrome's
-30,000 dynamic-rule capacity with personal rules. Failed downloads or
+30,000 dynamic-rule capacity with personal rules; **Sources and rule counts**
+shows how much of it, and of the 1,000 pattern rules, is in use. Failed downloads or
 over-budget changes keep the last working configuration.
 
 `npm run build` fetches EasyList, EasyPrivacy, EasyList Cookie List and
@@ -284,6 +298,17 @@ are read only by the panel and Settings. The Notifications hiding index (185 KB)
 loads only while **Sign-up and notification pop-ups** is on. Downloaded lists
 without hiding rules, such as the 2.5 MB threats list, are no longer read for
 page hiding each time the worker starts.
+
+Version 1.6.0 measured how long a hidden ad can show before it is hidden, on
+local pages with the public lists (30 loads each, sampled every frame, so
+16.7 ms steps). Ads in the page, added when it finishes parsing or added later
+show for a median of one to four frames (17–67 ms; p95 at most 83 ms), with the
+worker running or just started. A page held up by a one-second script shows
+its ad for about a second (median 1,017 ms), because the page script starts
+once parsing finishes. Starting it earlier cut that to 17–50 ms but needs its
+own design and cost check, so 1.6.0 keeps the timing. On a page with no ads the
+page script adds 3.4 ms of main-thread time (median) and one message.
+How often real pages are held up like this was not measured.
 
 These are development measurements, not release certification.
 `dist/report.json` records per-list source hashes, converted and skipped

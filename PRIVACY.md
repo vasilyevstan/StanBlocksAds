@@ -1,6 +1,6 @@
 # StanBlocksAds privacy policy
 
-Effective December 31, 2026 · Version 1.5.6
+Effective January 2, 2027 · Version 1.6.0
 
 StanBlocksAds filters ads, trackers and other unwanted page elements. It
 does not require an account, run analytics, sell data, or send your browsing
@@ -56,7 +56,8 @@ history, page contents or personal filters to the developer.
   the rule. The optional YouTube feature
   checks player state and available skip controls. This processing stays in
   your browser. The extension does not record screenshots or keystrokes.
-- Chrome stores your preferences, paused or selected sites, saved and
+- Chrome stores your preferences, paused or selected sites, when each timed
+  pause ends, saved and
   disabled rules, list URLs, list metadata and downloaded filter
   data locally. Rules you enter can contain URLs or other sensitive text.
   Avoid putting secrets in filters or list URLs. There is no
